@@ -586,3 +586,15 @@ def test_render_fallito_resta_in_coda(ambiente, tmp_path):
     with pytest.raises(ErroreToolkit, match="non completato"):
         operazioni.render_di_prova(0, 50, cartella=str(tmp_path / "prove"))
     assert len(r.p.jobs) == 1
+
+
+def test_frame_di_controllo_dentro_claude(tmp_path):
+    reel = tmp_path / "REEL 026"
+    (reel / "video").mkdir(parents=True)
+    master = reel / "MASTER_4K.mp4"
+    assert audio.cartella_frame_controllo(str(master)) == str(reel / "_claude" / "frame" / "MASTER_4K")
+    prova = reel / "_claude" / "prova_1.mov"
+    assert audio.cartella_frame_controllo(str(prova)) == str(reel / "_claude" / "frame" / "prova_1")
+    altrove = tmp_path / "Desktop" / "x.mp4"
+    assert "_claude" not in audio.cartella_frame_controllo(str(altrove))
+    assert not str(audio.cartella_frame_controllo(str(master))).endswith("_frame")

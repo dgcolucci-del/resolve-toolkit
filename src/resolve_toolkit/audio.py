@@ -165,6 +165,24 @@ def livelli_nei_punti(path: str, tempi_s: list[float], finestra_s: float = 0.2, 
     return {"file": path, "impronta_audio": impronta_audio(x), "confronto": confronto or None, "punti": out}
 
 
+def cartella_frame_controllo(path: str) -> str:
+    """Dove mettere i fotogrammi di controllo di un render: sempre dentro una cartella _claude.
+    29 nov 2026 (REEL 026): le cartelle *_frame finivano accanto al master, nella radice del reel, e si dovevano
+    cancellare a mano. Regole: file già dentro _claude -> quella _claude; file nella radice di un reel (accanto
+    a video/ o _claude/) -> <reel>/_claude; altrimenti cartella temporanea del toolkit."""
+    import tempfile
+    nome = os.path.splitext(os.path.basename(path))[0]
+    cartella = os.path.dirname(os.path.abspath(path))
+    parti = cartella.split(os.sep)
+    if "_claude" in parti:
+        base = os.sep.join(parti[:parti.index("_claude") + 1])
+    elif any(os.path.isdir(os.path.join(cartella, d)) for d in ("video", "_claude", "VIDEO", "Video")):
+        base = os.path.join(cartella, "_claude")
+    else:
+        base = os.path.join(tempfile.gettempdir(), "ResolveToolkit_frame")
+    return os.path.join(base, "frame", nome)
+
+
 def verifica_render_prova(path: str, tempi_s: list[float] | None = None) -> dict:
     """Frame neri o congelati e fotogrammi estratti ai tempi indicati, da GUARDARE tutti."""
     _controlla_file(path)
@@ -175,7 +193,7 @@ def verifica_render_prova(path: str, tempi_s: list[float] | None = None) -> dict
     fermi = re.findall(r"freeze_start: ([\d.]+)", r.stderr)
     estratti = []
     if tempi_s:
-        cartella = os.path.splitext(path)[0] + "_frame"
+        cartella = cartella_frame_controllo(path)
         os.makedirs(cartella, exist_ok=True)
         for t in tempi_s:
             out = os.path.join(cartella, f"t{t:07.3f}.png")
