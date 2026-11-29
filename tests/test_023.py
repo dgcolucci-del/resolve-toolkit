@@ -91,7 +91,7 @@ def test_uniformita_salta_le_clip_coperte(ambiente, tmp_path, monkeypatch):
     presi = []
     monkeypatch.setattr(immagini, "esporta_frame", lambda tl, f, p: presi.append(f) or p)
     monkeypatch.setattr(immagini, "carica_rgb", lambda p: None)
-    monkeypatch.setattr(immagini, "analizza_colore", lambda rgb: {"pelle": 0})
+    monkeypatch.setattr(immagini, "analizza_colore", lambda rgb, visi=None: {"pelle": 0})
     monkeypatch.setattr(immagini, "fuori_media", lambda m: [])
     monkeypatch.setattr(color, "registra_file", lambda *a: None)
     out = color.uniformita(cartella=str(tmp_path))

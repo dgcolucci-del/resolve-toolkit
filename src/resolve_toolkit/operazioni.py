@@ -227,7 +227,15 @@ def sostituisci_clip(impronta: str, id_clip: str, nome_clip_nuova: str, cartella
         raise ErroreToolkit(f"Non leggo la durata di '{nome_clip_nuova}'.")
     if successiva is not None:
         lunghezza = min(lunghezza, successiva - inizio)
+    # 23 nov 2026 (REEL 017): la clip nuova arrivava SENZA il nodo CST della vecchia (sottotitoli diventati
+    # gialli) e senza trasformazioni. Si salvano le proprietà e, per il video, si copia la grade su una copia
+    # d'appoggio in una traccia temporanea prima di togliere la vecchia.
+    proprieta = _leggi_proprieta(vecchia) if tipo == "video" else {}
+    appoggio, traccia_tmp, grade = None, None, {"copiata": False, "motivo": ""}
+    if tipo == "video":
+        appoggio, traccia_tmp, grade = _grade_su_appoggio(t, vecchia, mpi, inizio)
     if not t.DeleteClips([vecchia], False):
+        _togli_appoggio(t, appoggio, traccia_tmp)
         raise ErroreToolkit("Resolve non ha tolto la clip vecchia: niente è cambiato.")
     dopo_delete = fotografia(nome_timeline)["impronta"]
     try:
@@ -237,9 +245,83 @@ def sostituisci_clip(impronta: str, id_clip: str, nome_clip_nuova: str, cartella
     except ErroreToolkit as e:
         raise ErroreToolkit(f"Clip vecchia '{nome_vecchia}' TOLTA ma la nuova non è entrata: {e}. "
                             f"Rimettila con inserisci_clip in traccia {tr}, posizione {posizione}. Avvisa Diego.")
+    nuova = next((it for it in t.GetItemListInTrack(tipo, tr) or []
+                  if it.GetStart() == inizio and it.GetName() == nome_clip_nuova), None)
+    rimesse = _scrivi_proprieta(nuova, proprieta) if nuova is not None and proprieta else []
+    if appoggio is not None and nuova is not None and grade["copiata"]:
+        try:
+            grade["copiata"] = bool(appoggio.CopyGrades([nuova]))
+        except Exception as e:  # noqa: BLE001
+            grade.update({"copiata": False, "motivo": f"CopyGrades sulla nuova fallito: {e}"})
+    _togli_appoggio(t, appoggio, traccia_tmp)
     r.update({"sostituita": nome_vecchia, "con": nome_clip_nuova, "traccia": tr,
+              "grade_copiata": grade["copiata"], "proprieta_rimesse": rimesse,
               "nota": "La clip vecchia resta nel media pool: si cancella solo col via di Diego."})
+    if tipo == "video" and not grade["copiata"]:
+        r["attenzione"] = ("Grade NON copiata (" + (grade["motivo"] or "motivo sconosciuto") + "): rimetti i nodi "
+                           "della vecchia (es. CST) sulla nuova nella pagina Color, poi render di prova.")
     return r
+
+
+PROPRIETA_DA_TENERE = ("Pan", "Tilt", "ZoomX", "ZoomY", "ZoomGang", "RotationAngle", "AnchorPointX",
+                       "AnchorPointY", "Pitch", "Yaw", "FlipX", "FlipY", "CropLeft", "CropRight", "CropTop",
+                       "CropBottom", "CropSoftness", "CropRetain", "Opacity", "CompositeMode")
+
+
+def _leggi_proprieta(item) -> dict:
+    out = {}
+    for k in PROPRIETA_DA_TENERE:
+        try:
+            v = item.GetProperty(k)
+        except Exception:  # noqa: BLE001
+            v = None
+        if v is not None:
+            out[k] = v
+    return out
+
+
+def _scrivi_proprieta(item, proprieta: dict) -> list[str]:
+    rimesse = []
+    for k, v in proprieta.items():
+        try:
+            if item.SetProperty(k, v):
+                rimesse.append(k)
+        except Exception:  # noqa: BLE001
+            pass
+    return rimesse
+
+
+def _grade_su_appoggio(t, vecchia, mpi, inizio):
+    """Copia la grade della clip vecchia su un'istanza d'appoggio della clip nuova in una traccia temporanea."""
+    if not hasattr(t, "AddTrack") or not hasattr(vecchia, "CopyGrades"):
+        return None, None, {"copiata": False, "motivo": "API senza AddTrack/CopyGrades"}
+    try:
+        if not t.AddTrack("video"):
+            return None, None, {"copiata": False, "motivo": "traccia temporanea rifiutata"}
+        traccia_tmp = t.GetTrackCount("video")
+        progetto().SetCurrentTimeline(t)  # AppendToTimeline scrive sempre nella corrente
+        conv = calibrazione.leggi()
+        info = {"mediaPoolItem": mpi, "startFrame": 0, "endFrame": 2, "trackIndex": traccia_tmp,
+                "recordFrame": inizio if conv["record_frame_assoluto"] else inizio - t.GetStartFrame(),
+                "mediaType": 1}
+        items = progetto().GetMediaPool().AppendToTimeline([info]) or []
+        appoggio = next((x for x in items if x is not None), None)
+        if appoggio is None:
+            return None, traccia_tmp, {"copiata": False, "motivo": "copia d'appoggio non inserita"}
+        ok = bool(vecchia.CopyGrades([appoggio]))
+        return appoggio, traccia_tmp, {"copiata": ok, "motivo": "" if ok else "CopyGrades ha risposto False"}
+    except Exception as e:  # noqa: BLE001
+        return None, None, {"copiata": False, "motivo": str(e)}
+
+
+def _togli_appoggio(t, appoggio, traccia_tmp):
+    try:
+        if appoggio is not None:
+            t.DeleteClips([appoggio], False)
+        if traccia_tmp and hasattr(t, "DeleteTrack") and not (t.GetItemListInTrack("video", traccia_tmp) or []):
+            t.DeleteTrack("video", traccia_tmp)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------- backup
@@ -345,17 +427,38 @@ def fotogrammi_ai_tagli(cartella_uscita: str, traccia: int = 1, nome_timeline: s
 ATTESA_IN_CHIAMATA_S = 55  # il ponte col Mac chiude a 80 s: oltre si torna "in_corso" e si usa stato_render
 
 
-def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: str = "H.264 Master",
+def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: str = "",
                   bitrate: int = 100000, mark_in: int | None = None, mark_out: int | None = None,
                   solo_audio: bool = False, formato: str = "", codec: str = "",
-                  larghezza: int = 0, altezza: int = 0, nome_timeline: str | None = None) -> dict:
+                  larghezza: int = 0, altezza: int = 0, nome_timeline: str | None = None,
+                  profilo: str = "", tag_colore: str = "", tag_gamma: str = "") -> dict:
     """Export solo su richiesta esplicita di Diego: conferma_diego = le sue parole.
-    formato/codec (es. mp4 + H264 o H265), larghezza/altezza (es. 2160x3840 per il 4K verticale).
+    cartella vuota = RADICE DEL REEL (es. .../REEL 017): il master va sempre lì, anche se un prompt dice Desktop
+    (23 nov 2026). formato/codec (mp4 + H264 o H265), profilo (es. Main10 per H.265 10 bit),
+    tag_colore/tag_gamma (es. Rec.709 / Gamma 2.2), larghezza/altezza (2160x3840 per il 4K verticale).
+    preset vuoto = non si carica nessun preset (un preset rimette a posto spunte che l'API non sa toccare).
     Se il render dura più di ~55 s risponde "in_corso": poi stato_render(job_id)."""
     if not conferma_diego or not conferma_diego.strip():
         raise ErroreToolkit("Export solo su richiesta esplicita di Diego: riporta le sue parole in conferma_diego.")
-    return _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio, nome_timeline,
-                   formato=formato, codec=codec, larghezza=larghezza, altezza=altezza)
+    avvisi = []
+    radice = cartella_reel(nome_timeline)
+    if not cartella:
+        if not radice:
+            raise ErroreToolkit("Non ricavo la cartella del reel dai file della timeline: indicala in 'cartella'.")
+        cartella = radice
+    elif radice and not os.path.abspath(cartella).startswith(os.path.dirname(radice)):
+        avvisi.append(f"La cartella {cartella} è fuori dal progetto: il master di regola va in {radice}.")
+    if not preset and not (formato or codec):
+        preset = "H.264 Master"
+    r = _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio, nome_timeline,
+                formato=formato, codec=codec, larghezza=larghezza, altezza=altezza,
+                profilo=profilo, tag_colore=tag_colore, tag_gamma=tag_gamma)
+    r["da_spuntare_a_mano_nel_deliver"] = ["Force sizing to highest quality", "Force debayer to highest quality",
+                                           "Key Frames ogni N frame (se richiesto)", "Audio Normalization SPENTA"]
+    r["nota_api"] = "Queste spunte l'API di Resolve non le scrive né le legge: controllarle nella pagina Deliver."
+    if avvisi:
+        r["avvisi"] = avvisi
+    return r
 
 
 CARTELLA_PROVE = os.path.expanduser("~/Library/Application Support/ResolveToolkit/temp/render_prova")
@@ -380,6 +483,12 @@ def cartella_claude_progetto(nome_timeline: str | None = None) -> str:
     return ""
 
 
+def cartella_reel(nome_timeline: str | None = None) -> str:
+    """Radice del reel (la cartella che contiene video/ e _claude/): lì va il master finale."""
+    c = cartella_claude_progetto(nome_timeline)
+    return os.path.dirname(c) if c else ""
+
+
 def render_di_prova(mark_in: int, mark_out: int, solo_audio: bool = False, nome_timeline: str | None = None,
                     cartella: str = "") -> dict:
     """Render di CONTROLLO (non una consegna), 1080p.
@@ -390,8 +499,16 @@ def render_di_prova(mark_in: int, mark_out: int, solo_audio: bool = False, nome_
     cartella = cartella or cartella_claude_progetto(nome_timeline) or CARTELLA_PROVE
     os.makedirs(cartella, exist_ok=True)
     nome = f"prova_{time.strftime('%Y%m%d-%H%M%S')}"
-    r = _render(cartella, nome, "H.264 Master", 40000, mark_in, mark_out, solo_audio, nome_timeline,
-                larghezza=1080, altezza=1920)
+    if solo_audio:
+        # 23 nov 2026: spegnere "Export Video" lo lascia spento nel Deliver e il render video successivo esce senza
+        # immagine (l'API non riesce a rimetterlo). Ora anche il "solo audio" è un render video leggero (540x960)
+        # con audio PCM: la spunta non viene mai toccata e l'audio si misura uguale.
+        r = _render(cartella, nome, "H.264 Master", 3000, mark_in, mark_out, False, nome_timeline,
+                    formato="mov", codec="H264", larghezza=540, altezza=960, audio_pcm=True)
+        r["nota"] = "solo audio: video leggero 540x960 + audio PCM, da misurare con misura_loudness"
+    else:
+        r = _render(cartella, nome, "H.264 Master", 40000, mark_in, mark_out, False, nome_timeline,
+                    larghezza=1080, altezza=1920)
     if r.get("file"):
         from .lavoro import registra_file
         registra_file(r["file"], "render di prova")
@@ -404,28 +521,39 @@ def _avvia(p):
 
 
 def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio, nome_timeline,
-            formato="", codec="", larghezza=0, altezza=0):
+            formato="", codec="", larghezza=0, altezza=0, profilo="", tag_colore="", tag_gamma="",
+            audio_pcm=False):
     p = progetto()
     t = trova_timeline(nome_timeline)
     p.SetCurrentTimeline(t)
     _apri_pagina_edit(forza=True)
     p.DeleteAllRenderJobs()
-    if not p.LoadRenderPreset(preset):
+    if preset and not p.LoadRenderPreset(preset):
         raise ErroreToolkit(f"Preset '{preset}' non trovato.")
+    cartella_render = cartella
     if solo_audio:
-        p.SetCurrentRenderFormatAndCodec("mov", "H264")  # contenitore; il video viene escluso
-    elif formato or codec:
+        # Consegna solo audio: render video leggero in una cartella temporanea, poi l'audio si estrae in WAV
+        # nella cartella giusta. "Export Video" non si spegne mai (23 nov 2026).
+        cartella_render = os.path.join(CARTELLA_PROVE, "audio")
+        os.makedirs(cartella_render, exist_ok=True)
+        formato, codec, larghezza, altezza, bitrate, audio_pcm = "mov", "H264", 540, 960, 3000, True
+    if formato or codec:
         if not p.SetCurrentRenderFormatAndCodec(formato or "mp4", codec or "H264"):
             raise ErroreToolkit(f"Formato/codec rifiutati: {formato or 'mp4'} / {codec or 'H264'}.")
-    impostazioni = {"TargetDir": cartella, "CustomName": nome_file, "SelectAllFrames": True}
-    if solo_audio:
-        impostazioni.update({"ExportVideo": False, "ExportAudio": True, "AudioCodec": "lpcm"})
-    else:
-        # Sempre esplicito: il Deliver ricorda "Export Video" spento dall'ultimo render audio (20 nov 2026)
-        impostazioni.update({"ExportVideo": True, "ExportAudio": True,
-                             "VideoQuality": int(bitrate)})  # "Best" viene rifiutato (15 nov 2026)
-        if (formato or "").lower() == "mp4":
-            impostazioni["AudioCodec"] = "aac"
+    # Sempre esplicito: il Deliver ricorda "Export Video" spento da un vecchio render audio (20 nov 2026)
+    impostazioni = {"TargetDir": cartella_render, "CustomName": nome_file, "SelectAllFrames": True,
+                    "ExportVideo": True, "ExportAudio": True,
+                    "VideoQuality": int(bitrate)}  # "Best" viene rifiutato (15 nov 2026)
+    if audio_pcm:
+        impostazioni["AudioCodec"] = "lpcm"
+    elif (formato or "").lower() == "mp4":
+        impostazioni.update({"AudioCodec": "aac", "AudioSampleRate": 48000})
+    if profilo:
+        impostazioni["EncodingProfile"] = profilo
+    if tag_colore:
+        impostazioni["ColorSpaceTag"] = tag_colore
+    if tag_gamma:
+        impostazioni["GammaTag"] = tag_gamma
     if larghezza and altezza:
         impostazioni.update({"FormatWidth": int(larghezza), "FormatHeight": int(altezza)})
     if mark_in is not None and mark_out is not None:
@@ -446,7 +574,8 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
     if not partito:
         raise ErroreToolkit("Il render non parte nemmeno con un job nuovo. Non premere Render nella coda: avvisa Diego.")
 
-    lavoro_info = {"job_id": job, "cartella": cartella, "nome_file": nome_file, "solo_audio": solo_audio,
+    lavoro_info = {"job_id": job, "cartella": cartella_render, "nome_file": nome_file, "solo_audio": solo_audio,
+                   "estrai_audio_in": cartella if solo_audio else None,
                    "atteso": {"larghezza": larghezza or None, "altezza": altezza or None}}
     _salva_job(lavoro_info)
     t0 = time.time()
@@ -498,6 +627,18 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     if st.get("JobStatus") != "Complete" or not candidati:
         raise ErroreToolkit(f"Render non completato: stato {st}, file trovati {candidati}.")
     file = os.path.join(cartella, sorted(candidati, key=lambda f: os.path.getmtime(os.path.join(cartella, f)))[-1])
+    if info.get("estrai_audio_in"):
+        os.makedirs(info["estrai_audio_in"], exist_ok=True)
+        wav = os.path.join(info["estrai_audio_in"], nome_file + ".wav")
+        import subprocess
+        subprocess.run([audio._ffmpeg(), "-y", "-v", "error", "-i", file, "-vn", "-c:a", "pcm_s24le", wav],
+                       check=True, timeout=120)
+        out = {"esito": "ok", "file": wav, "byte": os.path.getsize(wav), "stato": st,
+               "nota": f"audio estratto in WAV dal render leggero {file} (Export Video mai spento)",
+               "prossimo_passo": "misura_loudness / controllo_consegna sul WAV"}
+        if tentativi:
+            out["tentativi"] = tentativi
+        return out
     if not info.get("solo_audio"):
         # 21 nov 2026: un render "Complete" uscito SOLO AUDIO (Export Video rimasto spento nel Deliver)
         try:
@@ -508,7 +649,7 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
             raise ErroreToolkit(f"Render finito ma {os.path.basename(file)} NON ha la traccia video: nel Deliver "
                                 "'Export Video' è rimasto spento. Spuntarlo (pagina Deliver) e rifare il render.")
     out = {"esito": "ok", "file": file, "byte": os.path.getsize(file), "stato": st,
-           "nota": "solo audio in mov/lpcm" if info.get("solo_audio") else "",
+           "nota": "",
            "prossimo_passo": "controllo_consegna sul file (numeri veri, non le impostazioni)"}
     if tentativi:
         out["tentativi"] = tentativi

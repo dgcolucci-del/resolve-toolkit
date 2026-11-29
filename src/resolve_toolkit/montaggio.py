@@ -300,6 +300,43 @@ def correggi_attacchi(parole: list[dict], file_audio: str, pausa_min_s: float = 
     return corrette
 
 
+def ridistribuisci_schiacciate(parole: list[dict], durata_min_s: float = 0.01) -> int:
+    """23 nov 2026 (REEL 017): whisper ha messo "Eccoli i nostri" tutte a 17,20 s con durata zero e "spiedini"
+    di 0,14 s: i sottotitoli sarebbero usciti tutti insieme. Le parole schiacciate (durata zero) e quelle
+    sbagliate subito dopo si ridistribuiscono sul loro tratto (almeno 50 ms a lettera) in proporzione alle lettere.
+    Restituisce quante parole sono state spostate."""
+    spostate, i, n = 0, 0, len(parole)
+    while i < n:
+        if parole[i]["fine_s"] - parole[i]["inizio_s"] >= durata_min_s:
+            i += 1
+            continue
+        j = i
+        while j < n and parole[j]["fine_s"] - parole[j]["inizio_s"] < durata_min_s:
+            j += 1
+        k = min(j, n - 1)  # la prima parola normale dopo il gruppo assorbe il tratto
+
+        def lettere(ws):
+            return max(1, sum(sum(c.isalpha() for c in w["testo"]) for w in ws))
+        # whisper sbaglia anche le parole subito dopo (REEL 017: "di" 17,34-17,70 dentro un tratto di 2 s):
+        # si allarga il gruppo finché il tratto dà almeno 50 ms a lettera (parlato italiano ~60-80 ms)
+        while k + 1 < n and (max(w["fine_s"] for w in parole[i:k + 1]) - parole[i]["inizio_s"]) \
+                / lettere(parole[i:k + 1]) < 0.05:
+            k += 1
+        gruppo = parole[i:k + 1]
+        a, b = gruppo[0]["inizio_s"], max(w["fine_s"] for w in gruppo)
+        if (b - a) / lettere(gruppo) < 0.05:
+            b = a + 0.06 * lettere(gruppo)  # in fondo alla trascrizione: stima 60 ms a lettera
+        pesi = [max(1, sum(c.isalpha() for c in w["testo"])) for w in gruppo]
+        tot, t = sum(pesi), a
+        for w, p_ in zip(gruppo, pesi):
+            d = (b - a) * p_ / tot
+            w["inizio_s"], w["fine_s"] = round(t, 3), round(t + d, 3)
+            t += d
+        spostate += len(gruppo)
+        i = k + 1
+    return spostate
+
+
 def _leggi_trascrizione(base, file_audio: str = ""):
     with open(base + ".json") as f:
         dati = json.load(f)
@@ -309,6 +346,7 @@ def _leggi_trascrizione(base, file_audio: str = ""):
         if testo:
             parole.append({"testo": testo, "inizio_s": s["offsets"]["from"] / 1000, "fine_s": s["offsets"]["to"] / 1000})
     corrette = correggi_attacchi(parole, file_audio) if file_audio else 0
+    schiacciate = ridistribuisci_schiacciate(parole)
     esito, motivo = "ok", ""
     testi = [p["testo"].lower().strip(".,!?;:") for p in parole]
     if not testi:
@@ -320,6 +358,7 @@ def _leggi_trascrizione(base, file_audio: str = ""):
             esito, motivo = "sospetto", f"parole con lettere {lettere:.0%}, parole diverse {diverse:.0%}"
     return {"esito": esito, "motivo": motivo, "parole": parole, "testo": " ".join(p["testo"] for p in parole),
             "json": base + ".json", "attacchi_corretti_sull_audio": corrette,
+            "parole_schiacciate_ridistribuite": schiacciate,
             "nota": "Attacchi dopo le pause corretti sull'audio vero; dentro il parlato continuo restano i tempi di "
                     "whisper (±0,1 s). Il testo va fatto rileggere a Diego."}
 

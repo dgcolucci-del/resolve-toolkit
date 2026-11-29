@@ -94,12 +94,27 @@ def formato(path: str) -> dict:
     if video and video.get("r_frame_rate", "0/0") != "0/0":
         n, d = video["r_frame_rate"].split("/")
         fps = round(float(n) / float(d), 3)
+    def _kbps(v):
+        try:
+            return round(int(v) / 1000)
+        except (TypeError, ValueError):
+            return None
+    pix = (video or {}).get("pix_fmt") or ""
+    bit = 10 if "10" in pix else 12 if "12" in pix else 8 if pix else None
     return {
         "larghezza": video and video.get("width"),
         "altezza": video and video.get("height"),
         "fps": fps,
         "codec_video": video and video.get("codec_name"),
+        "profilo_video": video and video.get("profile"),
+        "pix_fmt": pix or None,
+        "bit_colore": bit,
+        "bitrate_video_kbps": _kbps((video or {}).get("bit_rate")),
+        "bitrate_totale_kbps": _kbps(info.get("format", {}).get("bit_rate")),
         "codec_audio": audio and audio.get("codec_name"),
+        "bitrate_audio_kbps": _kbps((audio or {}).get("bit_rate")),
+        "frequenza_audio": int(audio["sample_rate"]) if audio and audio.get("sample_rate") else None,
+        "canali_audio": audio and audio.get("channels"),
         "durata_s": float(info.get("format", {}).get("duration", 0) or 0),
     }
 
@@ -173,17 +188,40 @@ def verifica_render_prova(path: str, tempi_s: list[float] | None = None) -> dict
 
 
 def controllo_consegna(path: str, larghezza: int = 1080, altezza: int = 1920,
-                       lufs_obiettivo: float = -14.0, tolleranza_lufs: float = 1.0,
-                       true_peak_max: float = -1.0) -> dict:
-    """Controllo finale del file come lo vedrà Diego: formato + loudness, con esito per voce."""
+                       lufs_obiettivo: float = -14.0, tolleranza_lufs: float = 0.5,
+                       true_peak_max: float = -1.0, codec_video: str = "", bit_colore: int = 0,
+                       bitrate_min_kbps: int = 0, bitrate_max_kbps: int = 0, codec_audio: str = "",
+                       audio_kbps: int = 0, frequenza_audio: int = 0, fps: float = 0) -> dict:
+    """Controllo finale del file come lo vedrà Diego: formato + loudness, con esito per voce.
+    I parametri a 0/vuoti non si controllano ma il valore viene comunque riportato (23 nov 2026: mancavano
+    bitrate, profilo, 10 bit e audio, controllati a mano con ffprobe)."""
     f = formato(path)
     l = misura_loudness(path)
     controlli = {
         "risoluzione": f["larghezza"] == larghezza and f["altezza"] == altezza,
-        "loudness": abs(l["lufs_integrati"] - lufs_obiettivo) <= tolleranza_lufs,
+        "loudness": l["lufs_integrati"] is not None and abs(l["lufs_integrati"] - lufs_obiettivo) <= tolleranza_lufs,
         "true_peak": l["true_peak_dbtp"] is not None and l["true_peak_dbtp"] <= true_peak_max,
     }
+    alias = {"h265": "hevc", "hevc": "hevc", "h264": "h264", "avc": "h264", "aac": "aac"}
+    if codec_video:
+        controlli["codec_video"] = (f["codec_video"] or "") == alias.get(codec_video.lower(), codec_video.lower())
+    if bit_colore:
+        controlli["bit_colore"] = f["bit_colore"] == bit_colore
+    br = f["bitrate_video_kbps"] or f["bitrate_totale_kbps"]
+    if bitrate_min_kbps:
+        controlli["bitrate_min"] = br is not None and br >= bitrate_min_kbps
+    if bitrate_max_kbps:
+        controlli["bitrate_max"] = br is not None and br <= bitrate_max_kbps
+    if codec_audio:
+        controlli["codec_audio"] = (f["codec_audio"] or "") == alias.get(codec_audio.lower(), codec_audio.lower())
+    if audio_kbps:
+        controlli["bitrate_audio"] = f["bitrate_audio_kbps"] is not None and abs(f["bitrate_audio_kbps"] - audio_kbps) <= 16
+    if frequenza_audio:
+        controlli["frequenza_audio"] = f["frequenza_audio"] == frequenza_audio
+    if fps:
+        controlli["fps"] = f["fps"] is not None and abs(f["fps"] - fps) < 0.01
     return {"file": path, "formato": f, "loudness": l, "controlli": controlli,
             "tutto_ok": all(controlli.values()),
+            "falliti": [k for k, v in controlli.items() if not v],
             "non_verificato_qui": ["color (scope in Resolve)", "sottotitoli e safe zone (guardare i frame)",
-                                   "ritmo e musica (ascolto)"]}
+                                   "ritmo e musica (ascolto)", "Force sizing/debayer (non scritti nel file)"]}

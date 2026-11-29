@@ -12,27 +12,38 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 - **Autocalibrazione e sondaggio:** convenzioni dell'API misurate al primo uso, funzioni disponibili controllate su ogni Mac.
 - **Registro e passaggi:** ogni comando finisce in `~/Library/Logs/ResolveToolkit/`. A fine fase `scrivi_passaggio` lascia lo stato per la chat successiva.
 
-## Comandi (54)
+## Comandi (55)
 
 | Area | Comandi |
 |---|---|
 | Avvio | `avvio_reel`, `sondaggio_api`, `regole_diego`, `elenca_timeline`, `stato_timeline` |
 | Montaggio | `inserisci_clip`, `sostituisci_clip`, `backup_timeline`, `analizza_parlato`, `proposta_tagli`, `monta_parlato`, `monta_sequenza`, `timeline_alternative`, `trascrivi`, `fotogrammi_ai_tagli` |
 | Color | `stato_color`, `uniformita_color`, `registra_controllo_scope`, `segna_modifica_color`, `color_completa`, `assegna_gruppo_colore` |
-| Grafiche | `mappa_zone`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `verifica_font` |
+| Grafiche | `mappa_zone`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font` |
 | Effetti | `applica_effetto` (punch_in, shake, flash, whip, blur, glow, speed_ramp), `transizione` (whip, flash, zoom, blur), `salva_fusion`, `clip_orizzontali`, `smart_reframe` |
 | Musica | `analizza_brano`, `verifica_taglio_musica`, `piano_base`, `piano_raffica` |
 | Audio | `isolamento_voce`, `misura_loudness`, `trova_silenzi`, `livelli_nei_punti`, `registra_misure_audio`, `chiudi_audio` |
 | Verifica | `render_di_prova`, `verifica_render_prova`, `controllo_consegna` |
-| Export | `render_sicuro` (solo con le parole di Diego; formato/codec/risoluzione, es. MP4 4K 2160x3840), `stato_render` |
+| Export | `render_sicuro` (solo con le parole di Diego; di default nella radice del reel; formato/codec/profilo/tag colore, es. MP4 H.265 Main10 2160x3840), `stato_render` |
 | Lavoro | `elenca_file_creati`, `sposta_nel_cestino`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+
+## Novità 0.2.8 (23 nov 2026, errori trovati sul REEL 017 Prato Pescheria)
+
+- `render_di_prova` con `solo_audio`: spegnere "Export Video" lo lasciava spento nel Deliver e il render video dopo usciva senza immagine (l'API non riesce a rimetterlo, si è dovuto spuntare a mano). Ora il "solo audio" è un render video leggero 540x960 con audio PCM: la spunta non si tocca mai e l'audio si misura uguale. Anche `render_sicuro` con `solo_audio` fa così e poi estrae il WAV nella cartella indicata.
+- `sostituisci_clip`: la clip nuova arrivava senza i nodi della vecchia (i sottotitoli v2/v3 avevano perso il CST e l'arancio era tornato giallo) e senza trasformazioni. Ora la grade si copia (CopyGrades, passando da una copia d'appoggio su una traccia temporanea che poi viene tolta) e si rimettono Pan/Tilt/Zoom/Crop/Opacità/Composite. Se la grade non si copia, lo dice in `attenzione`.
+- `render_sicuro`: `cartella` vuota = radice del reel (il master del REEL 017 era finito sul Desktop perché lo diceva il prompt); avviso se la cartella è fuori dal progetto. Nuovi `profilo` (es. Main10), `tag_colore`, `tag_gamma`; il preset H.264 Master non viene più caricato quando si indica formato/codec. Ricorda le spunte che l'API non scrive (Force sizing/debayer, keyframe, normalizzazione audio spenta).
+- `controllo_consegna`: riporta profilo, pix_fmt, bit colore, bitrate video/totale, codec/bitrate/frequenza/canali audio e, se richiesti, li controlla (codec_video, bit_colore, bitrate_min/max_kbps, codec_audio, audio_kbps, frequenza_audio, fps). Tolleranza LUFS ±0,5.
+- `trascrivi`: le parole che whisper schiaccia sullo stesso istante (REEL 017: "Eccoli i nostri" tutte a 17,20 s con durata zero, "spiedini" in 0,14 s) si ridistribuiscono sul tratto vero, almeno 50 ms a lettera, in proporzione alle lettere.
+- `mappa_zone`: risponde entro ~50 s; se le clip sono tante torna "parziale" con `continua_da` e si richiama con `da_clip` senza rifare le clip già analizzate (la prima chiamata su 12 clip era scaduta oltre gli 80 s del ponte).
+- `color_completa`/`uniformita_color`: la pelle si misura dentro i visi riconosciuti (carne, legno o foglie color pelle davano falsi allarmi); soglia bruciati all'1% per non fermarsi sui piccoli riflessi.
+- Nuovo `colori_overlay`: confronta i colori di un overlay con alfa (sottotitoli, telefoni, loghi) con il render di prova negli stessi punti e, se il CST di timeline li cambia, indica il rimedio (nodo CST Rec.709/Gamma 2.2 -> DWG/DI sulla clip dell'overlay).
 
 ## Novità 0.2.7 (22 nov 2026, bug trovati sul reel Esosomi di Anna Lanzo)
 
 - **Connessione unica a Resolve** (causa di più errori): ogni comando apriva una connessione nuova a ogni chiamata e gli oggetti presi da connessioni diverse non si parlano. Per questo `inserisci_clip` rispondeva "rifiutato con tutte le convenzioni" e `backup_timeline` lasciava corrente la copia. Provato sul Mac: con la stessa connessione l'inserimento riesce, con due connessioni no. Ora la connessione si apre una volta e si riusa finché risponde.
 - `backup_timeline`: Resolve sposta la timeline corrente sulla copia appena creata. Ora si torna sull'originale e si verifica il nome; se non torna, il comando si ferma invece di dire "ok".
 - `inserisci_clip`: con `nome_timeline` diverso dalla corrente, la rende corrente prima di inserire (AppendToTimeline scrive sempre nella corrente). Il confronto prima/dopo usa l'id della clip: una clip uguale già sulla stessa traccia non risulta più "spostata".
-- `color_completa`: oltre ai controlli scope registrati, misura un frame per clip e blocca se trova più dello 0,5% di pixel bruciati o una pelle più chiara/scura o di tinta diversa dal resto del montato. Il 22 nov aveva detto "completa" con provetta, cellule e visi di C5516/C5520 sovraesposti, e se n'è accorto Diego. Un'eccezione voluta (es. fondo crema di una grafica) si scrive in `registra_controllo_scope` con `eccezione`.
+- `color_completa`: oltre ai controlli scope registrati, misura un frame per clip e blocca se trova più dell'1% di pixel bruciati o una pelle (misurata dentro i visi riconosciuti) più chiara/scura o di tinta diversa dal resto del montato. Il 22 nov aveva detto "completa" con provetta, cellule e visi di C5516/C5520 sovraesposti, e se n'è accorto Diego. Un'eccezione voluta (es. fondo crema di una grafica) si scrive in `registra_controllo_scope` con `eccezione`.
 - `uniformita_color`: misura anche la luminanza della pelle (Y media e 99° percentile) e segnala le clip con la pelle più chiara o più scura di 15 punti rispetto alla mediana.
 - `registra_controllo_scope`: accetta anche una parte unica del nome della clip; se non la trova, elenca le clip della timeline.
 - `render_di_prova`: il file va in `<progetto>/_claude` (o in `cartella`), dove si può aprire e misurare. Prima finiva nella Libreria del toolkit e il render andava rifatto.

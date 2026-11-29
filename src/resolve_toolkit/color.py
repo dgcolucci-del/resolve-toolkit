@@ -164,7 +164,12 @@ def uniformita(nome_timeline: str | None = None, cartella: str = "") -> dict:
         a, b = max(tratti, key=lambda x: x[1] - x[0])
         path = immagini.esporta_frame(t, (a + b) // 2, os.path.join(cartella, nome + ".png"))
         registra_file(path, "frame per controllo uniformità color")
-        misure[nome] = immagini.analizza_colore(immagini.carica_rgb(path))
+        try:
+            from . import visione
+            visi = [b for b in visione.rileva(path)["box"] if b["tipo"] == "viso"]
+        except Exception:  # noqa: BLE001 - senza visione si misura come prima
+            visi = []
+        misure[nome] = immagini.analizza_colore(immagini.carica_rgb(path), visi)
         file[nome] = path
         ids[nome] = item.GetUniqueId()
     return {"esito": "ok", "misure": misure, "fuori_media": immagini.fuori_media(misure), "file": file,
@@ -246,7 +251,7 @@ def segna_modifica_color(nome_clip: str, nome_timeline: str | None = None) -> di
     return {"esito": "ok", "controlli_annullati": toccate}
 
 
-SOGLIA_BRUCIATI = 0.5  # % di pixel con un canale a 254-255 su un frame visibile della clip
+SOGLIA_BRUCIATI = 1.0  # % di pixel (piccoli riflessi speculari sotto l'1% restano ammessi) con un canale a 254-255 su un frame visibile della clip
 
 
 def color_completa(nome_timeline: str | None = None, misura: bool = True) -> dict:

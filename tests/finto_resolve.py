@@ -118,6 +118,16 @@ class FintoItem:
         open(path, "w").write(COMP_MINIMA); return True
     def ImportFusionComp(self, path):
         self.import_fatti += 1; return True
+    def GetProperty(self, k=None):
+        props = getattr(self, "props", {"Pan": 0.0, "Tilt": 0.0, "ZoomX": 1.0, "ZoomY": 1.0})
+        return dict(props) if k is None else props.get(k)
+    def SetProperty(self, k, v):
+        self.props = getattr(self, "props", {"Pan": 0.0, "Tilt": 0.0, "ZoomX": 1.0, "ZoomY": 1.0})
+        self.props[k] = v; return True
+    def CopyGrades(self, altri):
+        for a in altri:
+            a.grafo = FintoGrafo(list(self.grafo.etichette))
+        return True
 
 
 class FintaTimeline:
@@ -148,6 +158,10 @@ class FintaTimeline:
         return copia
     def SetCurrentTimecode(self, tc):
         self.testina = tc; return True
+    def AddTrack(self, tipo, *a):
+        self.tracce[tipo].append([]); return True
+    def DeleteTrack(self, tipo, n):
+        del self.tracce[tipo][n - 1]; return True
     def SetVoiceIsolationState(self, tr, s):
         self.voce[tr] = s; return True
     def GetVoiceIsolationState(self, tr): return self.voce.get(tr)

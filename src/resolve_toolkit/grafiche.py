@@ -80,16 +80,38 @@ def _anteprima(path_frame, boxes, W, H, out):
 
 # ---------------------------------------------------------------- mappa delle zone
 
-def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, traccia: int = 1) -> dict:
+TEMPO_MAX_MAPPA_S = 50  # il ponte col Mac chiude a 80 s (23 nov 2026: la prima chiamata su 12 clip è scaduta)
+
+
+def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, traccia: int = 1,
+               da_clip: int = 1) -> dict:
     """Fotogrammi della timeline (quindi con zoom e reframe già applicati), visi e scritte per clip,
-    fasce libere per clip e fascia comune per tutti i sottotitoli."""
+    fasce libere per clip e fascia comune per tutti i sottotitoli.
+    Se il tempo stringe si ferma prima degli 80 s del ponte e risponde "parziale" con continua_da:
+    richiamare con da_clip=continua_da (le clip già fatte restano nel file della mappa)."""
     t = trova_timeline(nome_timeline)
     progetto().SetCurrentTimeline(t)
     f = regole()["formato"]
     W, H = f["larghezza"], f["altezza"]
-    cartella = os.path.join(immagini.CARTELLA_TEMP, "zone", time.strftime("%Y%m%d-%H%M%S"))
-    per_clip, tutte, motori = [], [], set()
-    for i, item in enumerate(t.GetItemListInTrack("video", traccia) or [], start=1):
+    import json
+    cartella = os.path.join(immagini.CARTELLA_TEMP, "zone", t.GetName().replace("/", "_"))
+    os.makedirs(cartella, exist_ok=True)
+    file_mappa = os.path.join(cartella, "mappa.json")
+    per_clip, motori = [], set()
+    if da_clip > 1 and os.path.exists(file_mappa):
+        with open(file_mappa) as fm:
+            salvata = json.load(fm)
+        per_clip = [c for c in salvata.get("clip", []) if c["indice"] < da_clip]
+        motori = set(salvata.get("motore", []))
+    t0 = time.time()
+    items = t.GetItemListInTrack("video", traccia) or []
+    continua_da = None
+    for i, item in enumerate(items, start=1):
+        if i < da_clip:
+            continue
+        if time.time() - t0 > TEMPO_MAX_MAPPA_S:
+            continua_da = i
+            break
         a, b = item.GetStart(), item.GetEnd()
         frames = sorted({a + (b - a) * (k + 1) // (campioni_per_clip + 1) for k in range(campioni_per_clip)})
         boxes_clip, fasce_clip, anteprime = [], [], []
@@ -106,11 +128,16 @@ def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, tra
             registra_file(ant, "anteprima zone")
             anteprime.append(ant)
         libere = intersezione_fasce(fasce_clip)
-        tutte.append(libere)
         per_clip.append({"indice": i, "nome": item.GetName(), "inizio": a, "fine": b, "box": boxes_clip,
                          "fasce_libere": libere, "anteprime": anteprime})
-    comune = intersezione_fasce(tutte)
+    comune = intersezione_fasce([c["fasce_libere"] for c in per_clip])
     testo_ok = "Apple Vision" in motori
+    with open(file_mappa, "w") as fm:
+        json.dump({"clip": per_clip, "motore": sorted(motori)}, fm)
+    if continua_da:
+        return {"esito": "parziale", "fatte": len(per_clip), "totale": len(items), "continua_da": continua_da,
+                "prossimo_passo": f"richiama mappa_zone con da_clip={continua_da}",
+                "clip": per_clip}
     return {
         "esito": "ok",
         "fps": t.GetSetting("timelineFrameRate"),
@@ -213,6 +240,52 @@ def controllo_grafiche(frame: list[str]) -> dict:
     return {"esito": ("ok" if not problemi else "da_correggere") if affidabile else "non_verificabile",
             "problemi": problemi, "frame": risultati, "motore": sorted(motore),
             "nota": None if affidabile else "Senza Apple Vision il testo non si rileva: controllo a occhio obbligatorio."}
+
+
+def colori_overlay(file_overlay: str, file_render: str, secondi: list[float], inizio_overlay_s: float = 0.0,
+                   soglia: int = 20) -> dict:
+    """Confronta i colori di un overlay con alfa (sottotitoli, telefoni, loghi) con lo stesso punto del render.
+    23 nov 2026 (REEL 017): con il CST di uscita sulla timeline l'arancio dei sottotitoli (255,170,0) usciva giallo
+    (244,242,59) e il navy dei telefoni viola; si è risolto con un nodo CST Rec.709/Gamma 2.2 -> DWG/DI sulle
+    clip dell'overlay. secondi = tempi nel render; inizio_overlay_s = dove parte l'overlay in timeline."""
+    import subprocess
+    import tempfile
+
+    import numpy as np
+
+    from . import audio
+    tmp = tempfile.mkdtemp(prefix="colori_overlay_")
+    risultati, problemi = [], []
+    for k, sec in enumerate(secondi):
+        po, pr = os.path.join(tmp, f"o{k}.png"), os.path.join(tmp, f"r{k}.png")
+        subprocess.run([audio._ffmpeg(), "-y", "-v", "error", "-ss", str(max(0.0, sec - inizio_overlay_s)), "-i",
+                        file_overlay, "-frames:v", "1", "-pix_fmt", "rgba", po], check=True, timeout=60)
+        subprocess.run([audio._ffmpeg(), "-y", "-v", "error", "-ss", str(sec), "-i", file_render,
+                        "-frames:v", "1", pr], check=True, timeout=60)
+        o = np.asarray(Image.open(po).convert("RGBA"), dtype=np.int32)
+        r = np.asarray(Image.open(pr).convert("RGB").resize((o.shape[1], o.shape[0])), dtype=np.int32)
+        pieni = o[..., 3] == 255
+        if pieni.sum() < 200:
+            risultati.append({"secondo": sec, "nota": "overlay vuoto in questo punto"})
+            continue
+        q = (o[..., :3] // 32)[pieni]
+        chiavi, conte = np.unique(q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2], return_counts=True)
+        colori = []
+        for chiave in chiavi[np.argsort(-conte)][:4]:
+            m = pieni & ((o[..., 0] // 32) * 64 + (o[..., 1] // 32) * 8 + (o[..., 2] // 32) == chiave)
+            if m.sum() < 300:
+                continue
+            atteso = o[..., :3][m].mean(0)
+            uscito = r[m].mean(0)
+            scarto = int(np.abs(atteso - uscito).max())
+            colori.append({"atteso": [int(v) for v in atteso], "uscito": [int(v) for v in uscito], "scarto": scarto})
+            if scarto > soglia:
+                problemi.append(f"{sec}s: {[int(v) for v in atteso]} esce {[int(v) for v in uscito]}")
+        risultati.append({"secondo": sec, "colori": colori})
+    return {"esito": "ok" if not problemi else "colori_cambiati", "problemi": problemi, "punti": risultati,
+            "rimedio": None if not problemi else
+            "Nodo CST sulla clip dell'overlay (pagina Color): Rec.709 / Gamma 2.2 -> DaVinci Wide Gamut / "
+            "DaVinci Intermediate, tone mapping DaVinci, gamut None. Poi render di prova e rimisura."}
 
 
 def verifica_font(nome: str) -> dict:

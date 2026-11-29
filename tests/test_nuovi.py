@@ -5,7 +5,8 @@ from resolve_toolkit import (avvio, calibrazione, color, connessione, effetti, g
                              montaggio, musica, operazioni, regole)
 from resolve_toolkit.connessione import ErroreToolkit
 from resolve_toolkit.stato import fotografia
-from finto_resolve import FintaTimeline, FintoItem, FintoMPI, FintoResolve
+from finto_resolve import FintaTimeline, FintoGrafo, FintoItem, FintoMPI, FintoResolve
+from resolve_toolkit import audio
 
 
 @pytest.fixture
@@ -452,3 +453,119 @@ def test_attacchi_corretti_dopo_le_pause(monkeypatch):
     parole = [{"testo": "uno", "inizio_s": 0.2, "fine_s": 1.0}, {"testo": "due", "inizio_s": 1.9, "fine_s": 2.5}]
     assert montaggio.correggi_attacchi(parole, "finto.wav") == 1
     assert abs(parole[1]["inizio_s"] - 1.58) <= 0.03 and parole[1]["inizio_whisper_s"] == 1.9
+
+
+def test_pelle_misurata_nei_visi_non_su_carne_e_foglie():
+    """Siringa sulla carne e foglia: niente allarme pelle se in quelle clip non c'è un viso."""
+    def frame(rgb):
+        return np.full((60, 40, 3), rgb, np.float32)
+    viso = frame([190, 140, 120]); visi = [{"x": 5, "y": 5, "w": 30, "h": 30, "tipo": "viso"}]
+    m = {"parlato1": immagini.analizza_colore(viso, visi), "parlato2": immagini.analizza_colore(viso, visi),
+         "carne": immagini.analizza_colore(frame([170, 60, 70])), "foglia": immagini.analizza_colore(frame([150, 140, 60]))}
+    assert m["parlato1"]["pelle"]["da_viso"]
+    assert not any("pelle" in " ".join(x["motivi"]) for x in immagini.fuori_media(m))
+
+
+# ---------------------------------------------------------------- 0.2.8 (errori del REEL 017, 23 nov 2026)
+
+def test_render_prova_solo_audio_non_spegne_export_video(ambiente, tmp_path):
+    r, t = ambiente
+    out = operazioni.render_di_prova(0, 50, solo_audio=True, cartella=str(tmp_path / "prove"))
+    s = r.p.render_impostazioni
+    assert s["ExportVideo"] is True and s["AudioCodec"] == "lpcm"
+    assert (s["FormatWidth"], s["FormatHeight"]) == (540, 960)
+    assert out["file"].startswith(str(tmp_path / "prove"))
+
+
+def test_render_sicuro_va_nella_cartella_del_reel(ambiente, tmp_path):
+    r, t = ambiente
+    reel = tmp_path / "REEL 017"
+    (reel / "video").mkdir(parents=True)
+    t.tracce["video"][0][0].mpi = FintoMPI("C7452.MP4", path=str(reel / "video") + "/")
+    out = operazioni.render_sicuro("", "MASTER_4K", "Diego: esporta 4K", formato="mp4", codec="H265",
+                                   profilo="Main10", tag_colore="Rec.709", tag_gamma="Gamma 2.2",
+                                   larghezza=2160, altezza=3840, bitrate=75000)
+    s = r.p.render_impostazioni
+    assert out["file"] == str(reel / "MASTER_4K.mp4")
+    assert s["EncodingProfile"] == "Main10" and s["ColorSpaceTag"] == "Rec.709" and s["GammaTag"] == "Gamma 2.2"
+    assert "Force sizing to highest quality" in out["da_spuntare_a_mano_nel_deliver"]
+    out2 = operazioni.render_sicuro("/Users/mac/Desktop/X", "M", "Diego: esporta", formato="mp4", codec="H264")
+    assert "fuori dal progetto" in out2["avvisi"][0]
+
+
+def test_sostituisci_clip_tiene_grade_e_trasformazioni(ambiente):
+    r, t = ambiente
+    for n in ("sub_v02.mov", "sub_v03.mov"):
+        m = FintoMPI(n); m.props["Frames"] = "50"; r.p.radice.clip.append(m)
+    operazioni.inserisci_clip(fotografia()["impronta"], "sub_v02.mov", 0, 50, 3, 20, tipo="video")
+    vecchia = t.tracce["video"][2][0]
+    vecchia.grafo = FintoGrafo(["CST Rec709 -> DWG"])
+    vecchia.SetProperty("Tilt", -255.0)
+    tracce_prima = len(t.tracce["video"])
+    out = operazioni.sostituisci_clip(fotografia()["impronta"], vecchia.GetUniqueId(), "sub_v03.mov")
+    nuova = t.tracce["video"][2][0]
+    assert out["grade_copiata"] is True and nuova.grafo.etichette == ["CST Rec709 -> DWG"]
+    assert nuova.GetProperty("Tilt") == -255.0 and "Tilt" in out["proprieta_rimesse"]
+    assert len(t.tracce["video"]) == tracce_prima  # traccia d'appoggio tolta
+
+
+def test_parole_schiacciate_ridistribuite():
+    from resolve_toolkit.montaggio import ridistribuisci_schiacciate
+    p = [{"testo": "Ma", "inizio_s": 4.06, "fine_s": 4.08},
+         {"testo": "Eccoli", "inizio_s": 17.2, "fine_s": 17.2}, {"testo": "i", "inizio_s": 17.2, "fine_s": 17.2},
+         {"testo": "nostri", "inizio_s": 17.2, "fine_s": 17.2}, {"testo": "spedini", "inizio_s": 17.2, "fine_s": 17.34},
+         {"testo": "di", "inizio_s": 17.34, "fine_s": 17.7}, {"testo": "pesce.", "inizio_s": 17.7, "fine_s": 19.16}]
+    assert ridistribuisci_schiacciate(p) == 6
+    assert p[0] == {"testo": "Ma", "inizio_s": 4.06, "fine_s": 4.08}  # parole corte vere non si toccano
+    inizi = [w["inizio_s"] for w in p[1:]]
+    assert inizi == sorted(inizi) and len(set(inizi)) == 6 and p[-1]["fine_s"] == 19.16
+    assert p[4]["inizio_s"] > 17.8  # "spiedini" non più a 17,2
+
+
+def test_mappa_zone_parziale_e_ripresa(ambiente, monkeypatch):
+    from resolve_toolkit import grafiche
+    r, t = ambiente
+    t.tracce["video"][0].append(FintoItem("C7002.MP4", 90050, 90100, 0))
+    monkeypatch.setattr(grafiche.visione, "rileva", lambda p: {"motore": "finto", "box": []})
+    monkeypatch.setattr(grafiche, "registra_file", lambda *a: None)
+    monkeypatch.setattr(grafiche, "TEMPO_MAX_MAPPA_S", -1)
+    out = grafiche.mappa_zone(campioni_per_clip=1)
+    assert out["esito"] == "parziale" and out["continua_da"] == 1
+    monkeypatch.setattr(grafiche, "TEMPO_MAX_MAPPA_S", 50)
+    out = grafiche.mappa_zone(campioni_per_clip=1, da_clip=1)
+    assert out["esito"] == "ok" and len(out["clip"]) == 3
+
+
+def _ffmpeg_ok():
+    import shutil
+    return shutil.which("ffmpeg") is not None
+
+
+@pytest.mark.senza_video
+@pytest.mark.skipif(not _ffmpeg_ok(), reason="ffmpeg assente")
+def test_controllo_consegna_bitrate_bit_e_audio(tmp_path):
+    import subprocess
+    f = tmp_path / "m.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=216x384:r=25:d=2",
+                    "-f", "lavfi", "-i", "sine=f=440:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-shortest", str(f)], check=True)
+    out = audio.controllo_consegna(str(f), 216, 384, codec_video="H265", bit_colore=10,
+                                   codec_audio="aac", frequenza_audio=48000, fps=25, lufs_obiettivo=-20,
+                                   tolleranza_lufs=20, true_peak_max=0)
+    assert out["formato"]["bit_colore"] == 8 and out["formato"]["profilo_video"]
+    assert out["controlli"]["codec_video"] is False and out["controlli"]["bit_colore"] is False
+    assert out["controlli"]["codec_audio"] and out["controlli"]["frequenza_audio"] and out["controlli"]["fps"]
+    assert set(out["falliti"]) == {"codec_video", "bit_colore"}
+
+
+@pytest.mark.skipif(not _ffmpeg_ok(), reason="ffmpeg assente")
+def test_colori_overlay_segnala_arancio_diventato_giallo(tmp_path):
+    import subprocess
+    from resolve_toolkit import grafiche
+    ov, rd = tmp_path / "ov.mov", tmp_path / "rd.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0xFFAA00@1.0:s=108x192:r=25:d=1",
+                    "-c:v", "qtrle", "-pix_fmt", "argb", str(ov)], check=True)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0xF4F23B:s=108x192:r=25:d=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(rd)], check=True)
+    out = grafiche.colori_overlay(str(ov), str(rd), [0.5])
+    assert out["esito"] == "colori_cambiati" and "CST" in out["rimedio"]

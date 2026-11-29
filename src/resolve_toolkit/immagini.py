@@ -37,8 +37,10 @@ def carica_rgb(path: str) -> np.ndarray:
     return np.asarray(Image.open(path).convert("RGB"), dtype=np.float32)
 
 
-def analizza_colore(rgb: np.ndarray) -> dict:
-    """Misure tipo scope su un frame 8 bit: bianchi, neri, bruciati, pelle (angolo vectorscope)."""
+def analizza_colore(rgb: np.ndarray, visi: list[dict] | None = None) -> dict:
+    """Misure tipo scope su un frame 8 bit: bianchi, neri, bruciati, pelle (angolo vectorscope).
+    visi: box dei visi (visione.rileva). Se ci sono, la pelle si misura DENTRO i visi: senza, carne, legno o
+    foglie color pelle davano falsi allarmi (22 nov 2026, B-roll siringa e foglia)."""
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     y = 0.2126 * r + 0.7152 * g + 0.0722 * b
     piatti = rgb.reshape(-1, 3)
@@ -51,14 +53,26 @@ def analizza_colore(rgb: np.ndarray) -> dict:
     cb = 128 - 0.1146 * r - 0.3854 * g + 0.5 * b
     cr = 128 + 0.5 * r - 0.4542 * g - 0.0458 * b
     pelle_mask = (cb > 77) & (cb < 127) & (cr > 133) & (cr < 173) & (y > 40) & (y < 230)
+    da_viso = False
+    if visi:
+        dentro = np.zeros(pelle_mask.shape, bool)
+        h_img, w_img = pelle_mask.shape
+        for v in visi:
+            x0, y0 = max(0, int(v["x"])), max(0, int(v["y"]))
+            x1, y1 = min(w_img, int(v["x"] + v["w"])), min(h_img, int(v["y"] + v["h"]))
+            dentro[y0:y1, x0:x1] = True
+        if (pelle_mask & dentro).sum() > 50:
+            pelle_mask = pelle_mask & dentro
+            da_viso = True
     pelle = None
-    if pelle_mask.mean() > 0.01:
+    if pelle_mask.mean() > 0.01 or (da_viso and pelle_mask.sum() > 50):
         angolo = math.degrees(math.atan2(float(cr[pelle_mask].mean() - 128), float(cb[pelle_mask].mean() - 128)))
         pelle = {"percentuale_frame": round(float(pelle_mask.mean() * 100), 1), "angolo": round(angolo, 1),
                  "scarto_da_linea_pelle": round(angolo - 123.0, 1),
                  # 22 nov 2026, Esosomi: visi sovraesposti (Y 162-181) con luma media del frame normale
                  "luma": round(float(y[pelle_mask].mean()), 1),
-                 "luma_p99": round(float(np.percentile(y[pelle_mask], 99)), 1)}
+                 "luma_p99": round(float(np.percentile(y[pelle_mask], 99)), 1),
+                 "da_viso": da_viso}
     return {
         "luma_media": round(float(y.mean()), 1),
         "bianchi_rgb": [round(float(v), 1) for v in bianchi],
@@ -77,11 +91,16 @@ def fuori_media(misure: dict[str, dict], soglie: dict | None = None) -> list[dic
     if not misure:
         return []
     luma = np.median([m["luma_media"] for m in misure.values()])
-    angoli = [m["pelle"]["angolo"] for m in misure.values() if m["pelle"]]
+    con_visi = any(m["pelle"] and m["pelle"].get("da_viso") for m in misure.values())
+
+    def pelle_vera(m):
+        # con i visi rilevati conta solo la pelle dei visi; senza, solo dove la pelle è almeno il 10% del frame
+        if not m["pelle"]:
+            return False
+        return m["pelle"].get("da_viso") if con_visi else m["pelle"]["percentuale_frame"] >= 10
+    angoli = [m["pelle"]["angolo"] for m in misure.values() if pelle_vera(m)]
     angolo_med = np.median(angoli) if angoli else None
-    # pelle vera solo dove è una parte consistente del frame (parlato): sotto il 10% sono oggetti color pelle
-    lume = [m["pelle"]["luma"] for m in misure.values()
-            if m["pelle"] and m["pelle"].get("luma") is not None and m["pelle"]["percentuale_frame"] >= 10]
+    lume = [m["pelle"]["luma"] for m in misure.values() if pelle_vera(m) and m["pelle"].get("luma") is not None]
     luma_pelle_med = np.median(lume) if lume else None
     out = []
     for nome, m in misure.items():
@@ -92,10 +111,9 @@ def fuori_media(misure: dict[str, dict], soglie: dict | None = None) -> list[dic
             motivi.append(f"bianchi non neutri (scarto RGB {m['dominante_bianchi']})")
         if m["percento_bruciati"] > s["bruciati"]:
             motivi.append(f"{m['percento_bruciati']}% pixel bruciati")
-        if m["pelle"] and angolo_med is not None and abs(m["pelle"]["angolo"] - angolo_med) > s["pelle_gradi"]:
+        if pelle_vera(m) and angolo_med is not None and abs(m["pelle"]["angolo"] - angolo_med) > s["pelle_gradi"]:
             motivi.append(f"pelle a {m['pelle']['angolo']}° contro {angolo_med:.1f}°")
-        if (m["pelle"] and luma_pelle_med is not None and m["pelle"].get("luma") is not None
-                and m["pelle"]["percentuale_frame"] >= 10
+        if (pelle_vera(m) and luma_pelle_med is not None and m["pelle"].get("luma") is not None
                 and abs(m["pelle"]["luma"] - luma_pelle_med) > s["pelle_luma"]):
             verso = "più chiara" if m["pelle"]["luma"] > luma_pelle_med else "più scura"
             motivi.append(f"pelle {verso}: Y {m['pelle']['luma']} contro {luma_pelle_med:.1f}")

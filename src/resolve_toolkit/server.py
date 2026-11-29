@@ -97,18 +97,22 @@ def fotogrammi_ai_tagli(cartella_uscita: str, traccia: int = 1, nome_timeline: s
 
 
 @comando
-def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: str = "H.264 Master",
+def render_sicuro(nome_file: str, conferma_diego: str, cartella: str = "", preset: str = "",
                   bitrate: int = 100000, mark_in: int = -1, mark_out: int = -1,
                   solo_audio: bool = False, formato: str = "", codec: str = "",
-                  larghezza: int = 0, altezza: int = 0, nome_timeline: str = "") -> dict:
+                  larghezza: int = 0, altezza: int = 0, nome_timeline: str = "",
+                  profilo: str = "", tag_colore: str = "", tag_gamma: str = "") -> dict:
     """Render con la sequenza verificata. SOLO su richiesta esplicita: conferma_diego = sue parole.
-    mark_in/mark_out in frame relativi (-1 = tutta la timeline). 4K verticale MP4: formato="mp4",
-    codec="H264", larghezza=2160, altezza=3840, bitrate=160000. Export Video/Audio sempre impostati.
+    cartella vuota = RADICE DEL REEL (il master va sempre lì, anche se un prompt dice Desktop).
+    mark_in/mark_out in frame relativi (-1 = tutta la timeline). 4K verticale: formato="mp4", codec="H265",
+    profilo="Main10", larghezza=2160, altezza=3840, bitrate=75000, tag_colore="Rec.709", tag_gamma="Gamma 2.2".
+    preset vuoto = nessun preset caricato. Force sizing/debayer e keyframe vanno spuntati a mano nel Deliver.
     Se dura più di ~55 s risponde "in_corso" con job_id: poi stato_render."""
     return operazioni.render_sicuro(cartella, nome_file, conferma_diego, preset, bitrate,
                                     None if mark_in < 0 else mark_in, None if mark_out < 0 else mark_out,
                                     solo_audio, formato, codec, larghezza, altezza,
-                                    nome_timeline=nome_timeline or None)
+                                    nome_timeline=nome_timeline or None, profilo=profilo,
+                                    tag_colore=tag_colore, tag_gamma=tag_gamma)
 
 
 @comando
@@ -131,9 +135,15 @@ def trova_silenzi(file: str, soglia_db: float = -30.0, durata_min_s: float = 0.1
 
 @comando
 def controllo_consegna(file: str, larghezza: int = 1080, altezza: int = 1920,
-                       lufs_obiettivo: float = -14.0, true_peak_max: float = -1.0) -> dict:
-    """Controllo finale sul file esportato: risoluzione, fps, durata, LUFS, true peak, con esito per voce."""
-    r = audio.controllo_consegna(file, larghezza, altezza, lufs_obiettivo, 1.0, true_peak_max)
+                       lufs_obiettivo: float = -14.0, true_peak_max: float = -1.0, codec_video: str = "",
+                       bit_colore: int = 0, bitrate_min_kbps: int = 0, bitrate_max_kbps: int = 0,
+                       codec_audio: str = "", audio_kbps: int = 0, frequenza_audio: int = 0,
+                       fps: float = 0) -> dict:
+    """Controllo finale sul file esportato: risoluzione, LUFS (±0,5), true peak e, se indicati, codec video,
+    bit colore (10), bitrate min/max, codec/bitrate/frequenza audio, fps. Riporta sempre profilo e pix_fmt."""
+    r = audio.controllo_consegna(file, larghezza, altezza, lufs_obiettivo, 0.5, true_peak_max, codec_video,
+                                 bit_colore, bitrate_min_kbps, bitrate_max_kbps, codec_audio, audio_kbps,
+                                 frequenza_audio, fps)
     return {"esito": "ok" if r["tutto_ok"] else "da_correggere", **r}
 
 
@@ -192,7 +202,7 @@ def segna_modifica_color(nome_clip: str, nome_timeline: str = "") -> dict:
 @comando
 def color_completa(nome_timeline: str = "") -> dict:
     """Cancello: la color è chiusa solo se ogni clip ha un controllo scope valido con esito ok E se le misure
-    su un frame per clip non trovano bruciati (>0,5%) o pelle fuori dal resto del montato (luce o tinta)."""
+    su un frame per clip non trovano bruciati (>1%) o pelle fuori dal resto del montato (luce o tinta)."""
     return color.color_completa(nome_timeline or None)
 
 
@@ -206,9 +216,17 @@ def assegna_gruppo_colore(impronta: str, nome_gruppo: str, clip: list[str], crea
 # ================================================================ grafiche e sottotitoli
 
 @comando
-def mappa_zone(nome_timeline: str = "", campioni_per_clip: int = 3, traccia: int = 1) -> dict:
-    """Visi e scritte su frame reali della timeline (zoom compresi), fasce libere nella safe zone, anteprime da guardare."""
-    return grafiche.mappa_zone(nome_timeline or None, campioni_per_clip, traccia)
+def colori_overlay(file_overlay: str, file_render: str, secondi: list[float], inizio_overlay_s: float = 0.0) -> dict:
+    """Colori di un overlay con alfa (sottotitoli, telefoni, loghi) contro il render di prova negli stessi punti:
+    segnala se il CST della timeline li cambia (es. arancio che esce giallo) e dice come rimediare."""
+    return grafiche.colori_overlay(file_overlay, file_render, secondi, inizio_overlay_s)
+
+
+@comando
+def mappa_zone(nome_timeline: str = "", campioni_per_clip: int = 3, traccia: int = 1, da_clip: int = 1) -> dict:
+    """Visi e scritte su frame reali della timeline (zoom compresi), fasce libere nella safe zone, anteprime da guardare.
+    Risponde entro ~50 s: se è "parziale", richiamare con da_clip=continua_da (le clip fatte non si rifanno)."""
+    return grafiche.mappa_zone(nome_timeline or None, campioni_per_clip, traccia, da_clip)
 
 
 @comando
@@ -277,7 +295,7 @@ def smart_reframe(impronta: str, indici: list[int], traccia: int = 1, nome_timel
 def render_di_prova(mark_in: int, mark_out: int, solo_audio: bool = False, nome_timeline: str = "",
                     cartella: str = "") -> dict:
     """Render di CONTROLLO di un tratto (frame relativi) in <progetto>/_claude, dove si può aprire e misurare.
-    Non è una consegna."""
+    Non è una consegna. solo_audio=True fa un video leggero 540x960 con audio PCM (non spegne mai Export Video)."""
     return operazioni.render_di_prova(mark_in, mark_out, solo_audio, nome_timeline or None, cartella)
 
 
