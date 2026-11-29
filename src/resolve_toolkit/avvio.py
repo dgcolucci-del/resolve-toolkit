@@ -1,6 +1,8 @@
 """Avvio reel: i controlli che vanno fatti prima di toccare la timeline (protocollo §1)."""
 from __future__ import annotations
 
+import os
+
 from . import config, lavoro
 from .connessione import progetto, resolve
 from .regole import regole
@@ -22,6 +24,19 @@ def _fps_sorgenti(t) -> dict:
     return conteggio
 
 
+def _file_timeline(t) -> list[str]:
+    out = []
+    if t is None:
+        return out
+    for tr in range(1, (t.GetTrackCount("video") or 0) + 1):
+        for item in t.GetItemListInTrack("video", tr) or []:
+            mpi = item.GetMediaPoolItem()
+            f = mpi.GetClipProperty("File Path") if mpi else ""
+            if f:
+                out.append(os.path.abspath(f))
+    return out
+
+
 def _uguali(a, b) -> bool:
     try:
         return abs(float(a) - float(b)) < 0.01
@@ -41,8 +56,18 @@ def avvio_reel(cliente: str = "") -> dict:
     impostazioni = p.GetSetting() or {}
     cartelle = {k: v for k, v in impostazioni.items() if "media" in k.lower() and ("location" in k.lower() or "path" in k.lower())}
     controlli["cartelle_media"] = cartelle or "NON CONFERMATO (chiave non trovata nelle impostazioni)"
-    if cartelle:
-        problemi.append("Controlla con Diego la cartella media del progetto: eredita quella dell'ultimo progetto (13 nov).")
+    # 29 nov 2026 (REEL 026): l'avviso usciva sempre, anche con la cartella giusta. Ora solo se la cartella media
+    # non contiene i file della timeline corrente (= ereditata da un altro progetto, come il 13 nov).
+    piene = {k: v for k, v in cartelle.items() if str(v).strip()}
+    if piene:
+        file_tl = _file_timeline(p.GetCurrentTimeline())
+        for k, v in piene.items():
+            base = os.path.abspath(str(v)).rstrip("/") + "/"
+            if file_tl and not any(f.startswith(base) for f in file_tl):
+                problemi.append(f"Cartella media '{v}' ({k}) non contiene i file della timeline: probabilmente "
+                                "ereditata dall'ultimo progetto (13 nov). Decidila con Diego.")
+            elif not file_tl:
+                problemi.append(f"Cartella media '{v}': non verificabile (timeline senza file). Controllala con Diego.")
 
     timeline = []
     for i in range(1, p.GetTimelineCount() + 1):

@@ -722,3 +722,20 @@ def test_confronta_atteso_tutto_giusto():
                                        {"larghezza": 2160, "altezza": 3840, "profilo_video": "High",
                                         "bitrate_audio_kbps": 319.9, "bitrate_video_kbps": 60138}) == []
 
+
+def test_avvio_cartella_media_giusta_non_segnalata(ambiente, tmp_path, monkeypatch):
+    r, t = ambiente
+    reel = tmp_path / "REEL 026"; (reel / "video").mkdir(parents=True)
+    t.tracce["video"][0][0].mpi = FintoMPI("C7153.MP4", path=str(reel / "video") + "/")
+    for item in t.tracce["video"][0][1:]:
+        item.mpi = None
+    base = r.p.GetSetting()
+    monkeypatch.setattr(r.p, "GetSetting", lambda k=None: {**base, "projectMediaLocation": str(reel)}
+                        if k is None else base.get(k))
+    monkeypatch.setattr(avvio.config, "leggi", lambda: {"api_disponibili": True})
+    out = avvio.avvio_reel("nico-pierri")
+    assert not any("Cartella media" in x for x in out["problemi"])
+    monkeypatch.setattr(r.p, "GetSetting", lambda k=None: {**base, "projectMediaLocation": "/Volumes/T/Piero Angela/REEL 002"}
+                        if k is None else base.get(k))
+    out = avvio.avvio_reel("nico-pierri")
+    assert any("ereditata" in x for x in out["problemi"])
