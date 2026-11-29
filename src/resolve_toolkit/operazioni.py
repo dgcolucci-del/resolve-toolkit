@@ -216,6 +216,7 @@ def sostituisci_clip(impronta: str, id_clip: str, nome_clip_nuova: str, cartella
     if not trovata:
         raise ErroreToolkit(f"Clip con id {id_clip} non trovata nella timeline.")
     tipo, tr, vecchia, successiva = trovata
+    foto_prima = fotografia(nome_timeline)
     nome_vecchia, inizio = vecchia.GetName(), vecchia.GetStart()
     posizione = inizio - t.GetStartFrame()
     mpi = _clip_media_pool(nome_clip_nuova, cartella)
@@ -254,6 +255,14 @@ def sostituisci_clip(impronta: str, id_clip: str, nome_clip_nuova: str, cartella
         except Exception as e:  # noqa: BLE001
             grade.update({"copiata": False, "motivo": f"CopyGrades sulla nuova fallito: {e}"})
     _togli_appoggio(t, appoggio, traccia_tmp)
+    # 29 nov 2026 (REEL 026): il confronto di inserisci_clip contava anche la copia d'appoggio (50 -> 51 clip).
+    # Il confronto vero è tra la timeline di prima e quella finale, appoggio tolto.
+    foto_dopo = fotografia(nome_timeline)
+    r["confronto"] = confronta(foto_prima, foto_dopo)
+    r["impronta_nuova"] = foto_dopo["impronta"]
+    if r["confronto"]["clip_dopo"] != r["confronto"]["clip_prima"]:
+        r["attenzione_conteggio"] = (f"Clip prima {r['confronto']['clip_prima']}, dopo {r['confronto']['clip_dopo']}: "
+                                     "una sostituzione non deve cambiare il numero. Rileggi la timeline.")
     r.update({"sostituita": nome_vecchia, "con": nome_clip_nuova, "traccia": tr,
               "grade_copiata": grade["copiata"], "proprieta_rimesse": rimesse,
               "nota": "La clip vecchia resta nel media pool: si cancella solo col via di Diego."})

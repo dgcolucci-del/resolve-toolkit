@@ -507,6 +507,9 @@ def test_sostituisci_clip_tiene_grade_e_trasformazioni(ambiente):
     assert out["grade_copiata"] is True and nuova.grafo.etichette == ["CST Rec709 -> DWG"]
     assert nuova.GetProperty("Tilt") == -255.0 and "Tilt" in out["proprieta_rimesse"]
     assert len(t.tracce["video"]) == tracce_prima  # traccia d'appoggio tolta
+    c = out["confronto"]  # 0.2.9: niente conteggio della copia d'appoggio
+    assert c["clip_prima"] == c["clip_dopo"] and len(c["sparite"]) == 1 and len(c["nuove"]) == 1
+    assert "attenzione_conteggio" not in out
 
 
 def test_parole_schiacciate_ridistribuite():
@@ -718,3 +721,4 @@ def test_confronta_atteso_tutto_giusto():
                                         "bitrate_kbps": 60000},
                                        {"larghezza": 2160, "altezza": 3840, "profilo_video": "High",
                                         "bitrate_audio_kbps": 319.9, "bitrate_video_kbps": 60138}) == []
+
