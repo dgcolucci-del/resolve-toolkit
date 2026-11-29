@@ -28,6 +28,23 @@ def _scala_box(boxes, w_img, h_img, W, H):
     return [{**b, "x": b["x"] * sx, "y": b["y"] * sy, "w": b["w"] * sx, "h": b["h"] * sy} for b in boxes]
 
 
+ALTEZZA_MAX_TESTO_PX = 300   # su 1920: una riga di scritta vera in scena non è più alta
+
+
+def box_affidabili(boxes: list[dict]) -> list[dict]:
+    """Toglie i falsi testi dell'OCR: meno di 3 lettere/cifre ("i)}", "I", "4.1") o riquadri impossibili
+    (una "I" alta 1.280 px). 29 nov 2026 (REEL 026): lampade e cornici lette come testo davano "fuori safe
+    zone" falsi e azzeravano le fasce libere di C7156/C7160. I visi restano tutti."""
+    tenuti = []
+    for b in boxes:
+        if b.get("tipo") == "testo":
+            lettere = sum(ch.isalnum() for ch in (b.get("testo") or ""))
+            if lettere < 3 or b["h"] > ALTEZZA_MAX_TESTO_PX:
+                continue
+        tenuti.append(b)
+    return tenuti
+
+
 def fasce_libere(boxes: list[dict], H: int | None = None, margine: float | None = None) -> list[list[float]]:
     """Fasce orizzontali libere dentro la safe zone, tolti visi e scritte (+ margine)."""
     sz = regole()["safe_zone"]
@@ -121,7 +138,7 @@ def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, tra
             w_img, h_img = Image.open(p).size
             r = visione.rileva(p)
             motori.add(r["motore"])
-            bx = _scala_box(r["box"], w_img, h_img, W, H)
+            bx = box_affidabili(_scala_box(r["box"], w_img, h_img, W, H))
             boxes_clip += [{**x, "frame": fr} for x in bx]
             fasce_clip.append(fasce_libere(bx))
             ant = _anteprima(p, bx, W, H, p.replace(".png", "_zone.png"))
@@ -224,7 +241,7 @@ def controllo_grafiche(frame: list[str]) -> dict:
         w_img, h_img = Image.open(path).size
         r = visione.rileva(path)
         motore.add(r["motore"])
-        bx = _scala_box(r["box"], w_img, h_img, W, H)
+        bx = box_affidabili(_scala_box(r["box"], w_img, h_img, W, H))
         visi = [b for b in bx if b["tipo"] == "viso"]
         testi = [b for b in bx if b["tipo"] == "testo"]
         for tb in testi:

@@ -633,3 +633,24 @@ def test_pulisci_progetto_rifiuta_file_in_uso_e_fuori_progetti(ambiente, tmp_pat
     monkeypatch.setattr(lavoro, "regole", lambda: {"cartella_progetti": "/Volumes/Altro"})
     with pytest.raises(ErroreToolkit, match="non è dentro"):
         lavoro.pulisci_progetto("Diego: ok", definitivo=True)
+
+
+def test_ocr_scarta_falsi_testi_di_scena():
+    boxes = [{"tipo": "testo", "testo": "i)}", "x": 160, "y": 43, "w": 116, "h": 104},
+             {"tipo": "testo", "testo": "I", "x": 192, "y": 304, "w": 480, "h": 1280},
+             {"tipo": "testo", "testo": "4.1", "x": 529, "y": 376, "w": 15, "h": 8},
+             {"tipo": "testo", "testo": "EA7", "x": 938, "y": 1537, "w": 67, "h": 31},
+             {"tipo": "testo", "testo": "Buone Feste", "x": 383, "y": 1087, "w": 317, "h": 51},
+             {"tipo": "viso", "testo": "", "x": 380, "y": 547, "w": 435, "h": 435}]
+    tenuti = [b["testo"] or "viso" for b in grafiche.box_affidabili(boxes)]
+    assert tenuti == ["EA7", "Buone Feste", "viso"]
+
+
+def test_controllo_grafiche_ignora_lampade(monkeypatch, tmp_path):
+    from PIL import Image
+    f = tmp_path / "t.png"; Image.new("RGB", (1080, 1920)).save(f)
+    monkeypatch.setattr(grafiche.visione, "rileva", lambda p: {"motore": "Apple Vision", "box": [
+        {"tipo": "testo", "testo": "i)}", "x": 160, "y": 43, "w": 116, "h": 104},
+        {"tipo": "testo", "testo": "apertura straordinaria", "x": 300, "y": 1400, "w": 480, "h": 50}]})
+    out = grafiche.controllo_grafiche([str(f)])
+    assert out["esito"] == "ok" and out["problemi"] == []
