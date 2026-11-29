@@ -431,7 +431,8 @@ def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: st
                   bitrate: int = 100000, mark_in: int | None = None, mark_out: int | None = None,
                   solo_audio: bool = False, formato: str = "", codec: str = "",
                   larghezza: int = 0, altezza: int = 0, nome_timeline: str | None = None,
-                  profilo: str = "", tag_colore: str = "", tag_gamma: str = "") -> dict:
+                  profilo: str = "", tag_colore: str = "", tag_gamma: str = "",
+                  multipass: bool = False, audio_kbps: int = 0) -> dict:
     """Export solo su richiesta esplicita di Diego: conferma_diego = le sue parole.
     cartella vuota = RADICE DEL REEL (es. .../REEL 017): il master va sempre lì, anche se un prompt dice Desktop
     (23 nov 2026). formato/codec (mp4 + H264 o H265), profilo (es. Main10 per H.265 10 bit),
@@ -452,9 +453,16 @@ def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: st
         preset = "H.264 Master"
     r = _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio, nome_timeline,
                 formato=formato, codec=codec, larghezza=larghezza, altezza=altezza,
-                profilo=profilo, tag_colore=tag_colore, tag_gamma=tag_gamma)
-    r["da_spuntare_a_mano_nel_deliver"] = ["Force sizing to highest quality", "Force debayer to highest quality",
-                                           "Key Frames ogni N frame (se richiesto)", "Audio Normalization SPENTA"]
+                profilo=profilo, tag_colore=tag_colore, tag_gamma=tag_gamma,
+                multipass=multipass, audio_kbps=audio_kbps)
+    manuali = ["Force sizing to highest quality", "Force debayer to highest quality",
+               "Key Frames ogni N frame (se richiesto)", "Audio Normalization SPENTA",
+               "Entropy Mode (CABAC per H.264 High, se richiesto)"]
+    if multipass and not r.get("multipass_impostato"):
+        manuali.append("Multi-pass encode (l'API l'ha rifiutato)")
+    if audio_kbps:
+        manuali.append(f"Bitrate audio {audio_kbps} kb/s (l'API non lo scrive: si verifica sul file)")
+    r["da_spuntare_a_mano_nel_deliver"] = manuali
     r["nota_api"] = "Queste spunte l'API di Resolve non le scrive né le legge: controllarle nella pagina Deliver."
     if avvisi:
         r["avvisi"] = avvisi
@@ -522,7 +530,7 @@ def _avvia(p):
 
 def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio, nome_timeline,
             formato="", codec="", larghezza=0, altezza=0, profilo="", tag_colore="", tag_gamma="",
-            audio_pcm=False):
+            audio_pcm=False, multipass=False, audio_kbps=0):
     p = progetto()
     t = trova_timeline(nome_timeline)
     p.SetCurrentTimeline(t)
@@ -561,6 +569,9 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
         impostazioni.update({"SelectAllFrames": False, "MarkIn": inizio + mark_in, "MarkOut": inizio + mark_out})
     if not p.SetRenderSettings(impostazioni):
         raise ErroreToolkit(f"Impostazioni di render rifiutate: {impostazioni}")
+    # 29 nov 2026 (REEL 026): Multi-pass messo a mano prendendo lo schermo di Diego. Chiave separata: se la
+    # versione di Resolve non la conosce, il render parte lo stesso e la spunta finisce tra i controlli manuali.
+    multipass_ok = bool(multipass) and bool(p.SetRenderSettings({"MultiPassEncode": True}))
 
     job, partito = _avvia(p)
     tentativi = 1
@@ -576,18 +587,22 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
 
     lavoro_info = {"job_id": job, "cartella": cartella_render, "nome_file": nome_file, "solo_audio": solo_audio,
                    "estrai_audio_in": cartella if solo_audio else None,
-                   "atteso": {"larghezza": larghezza or None, "altezza": altezza or None}}
+                   "atteso": {"larghezza": larghezza or None, "altezza": altezza or None,
+                              "profilo": profilo or None, "audio_kbps": audio_kbps or None,
+                              "bitrate_kbps": int(bitrate) if (formato or codec) and not solo_audio else None}}
     _salva_job(lavoro_info)
     t0 = time.time()
     while p.IsRenderingInProgress():
         if time.time() - t0 > ATTESA_IN_CHIAMATA_S:
             st = p.GetRenderJobStatus(job) or {}
-            return {"esito": "in_corso", "job_id": job, "tentativi": tentativi,
+            return {"esito": "in_corso", "job_id": job, "tentativi": tentativi, "multipass_impostato": multipass_ok,
                     "percentuale": st.get("CompletionPercentage"),
                     "mancano_s": round((st.get("EstimatedTimeRemainingInMs") or 0) / 1000),
                     "prossimo_passo": "stato_render(job_id) tra qualche minuto; non avviare un altro render"}
         time.sleep(2)
-    return stato_render(job, tentativi)
+    out = stato_render(job, tentativi)
+    out["multipass_impostato"] = multipass_ok
+    return out
 
 
 def _file_jobs():
@@ -605,6 +620,25 @@ def _salva_job(info):
     os.makedirs(os.path.dirname(_file_jobs()), exist_ok=True)
     with open(_file_jobs(), "w") as f:
         json.dump(d, f)
+
+
+def confronta_atteso(atteso: dict, fmt: dict) -> list[str]:
+    """Il file uscito rispetta ciò che si è chiesto? Solo le voci note da entrambe le parti."""
+    diffs = []
+    coppie = [("larghezza", "larghezza"), ("altezza", "altezza")]
+    for a, f in coppie:
+        if atteso.get(a) and fmt.get(f) and int(atteso[a]) != int(fmt[f]):
+            diffs.append(f"{a}: chiesto {atteso[a]}, uscito {fmt[f]}")
+    if atteso.get("profilo") and fmt.get("profilo_video") and \
+            atteso["profilo"].lower().replace(" ", "") not in str(fmt["profilo_video"]).lower().replace(" ", ""):
+        diffs.append(f"profilo: chiesto {atteso['profilo']}, uscito {fmt['profilo_video']}")
+    if atteso.get("audio_kbps") and fmt.get("bitrate_audio_kbps") and \
+            abs(fmt["bitrate_audio_kbps"] - atteso["audio_kbps"]) > 0.1 * atteso["audio_kbps"]:
+        diffs.append(f"audio: chiesto {atteso['audio_kbps']} kb/s, uscito {fmt['bitrate_audio_kbps']} kb/s")
+    if atteso.get("bitrate_kbps") and fmt.get("bitrate_video_kbps") and \
+            fmt["bitrate_video_kbps"] > 1.25 * atteso["bitrate_kbps"]:
+        diffs.append(f"video: chiesto al massimo {atteso['bitrate_kbps']} kb/s, uscito {fmt['bitrate_video_kbps']} kb/s")
+    return diffs
 
 
 def _togli_dalla_coda(p, job_id) -> bool:
@@ -650,6 +684,7 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
             out["tentativi"] = tentativi
         out["coda_svuotata"] = _togli_dalla_coda(p, job_id)
         return out
+    fmt = {}
     if not info.get("solo_audio"):
         # 21 nov 2026: un render "Complete" uscito SOLO AUDIO (Export Video rimasto spento nel Deliver)
         try:
@@ -662,6 +697,10 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     out = {"esito": "ok", "file": file, "byte": os.path.getsize(file), "stato": st,
            "nota": "",
            "prossimo_passo": "controllo_consegna sul file (numeri veri, non le impostazioni)"}
+    diffs = confronta_atteso(info.get("atteso") or {}, fmt)
+    if diffs:
+        out["esito"] = "da_guardare"
+        out["diverso_dal_richiesto"] = diffs
     if tentativi:
         out["tentativi"] = tentativi
     out["coda_svuotata"] = _togli_dalla_coda(p, job_id)

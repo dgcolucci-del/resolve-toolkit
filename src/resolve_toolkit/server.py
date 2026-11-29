@@ -101,18 +101,22 @@ def render_sicuro(nome_file: str, conferma_diego: str, cartella: str = "", prese
                   bitrate: int = 100000, mark_in: int = -1, mark_out: int = -1,
                   solo_audio: bool = False, formato: str = "", codec: str = "",
                   larghezza: int = 0, altezza: int = 0, nome_timeline: str = "",
-                  profilo: str = "", tag_colore: str = "", tag_gamma: str = "") -> dict:
+                  profilo: str = "", tag_colore: str = "", tag_gamma: str = "",
+                  multipass: bool = False, audio_kbps: int = 0) -> dict:
     """Render con la sequenza verificata. SOLO su richiesta esplicita: conferma_diego = sue parole.
     cartella vuota = RADICE DEL REEL (il master va sempre lì, anche se un prompt dice Desktop).
     mark_in/mark_out in frame relativi (-1 = tutta la timeline). 4K verticale: formato="mp4", codec="H265",
     profilo="Main10", larghezza=2160, altezza=3840, bitrate=75000, tag_colore="Rec.709", tag_gamma="Gamma 2.2".
-    preset vuoto = nessun preset caricato. Force sizing/debayer e keyframe vanno spuntati a mano nel Deliver.
+    preset vuoto = nessun preset caricato. Force sizing/debayer, Entropy e keyframe vanno spuntati a mano nel Deliver.
+    multipass=True prova a impostare Multi-pass; audio_kbps si verifica sul file (l'API non lo scrive).
+    A fine render il file viene confrontato con risoluzione, profilo, bitrate e audio chiesti.
     Se dura più di ~55 s risponde "in_corso" con job_id: poi stato_render."""
     return operazioni.render_sicuro(cartella, nome_file, conferma_diego, preset, bitrate,
                                     None if mark_in < 0 else mark_in, None if mark_out < 0 else mark_out,
                                     solo_audio, formato, codec, larghezza, altezza,
                                     nome_timeline=nome_timeline or None, profilo=profilo,
-                                    tag_colore=tag_colore, tag_gamma=tag_gamma)
+                                    tag_colore=tag_colore, tag_gamma=tag_gamma,
+                                    multipass=multipass, audio_kbps=audio_kbps)
 
 
 @comando

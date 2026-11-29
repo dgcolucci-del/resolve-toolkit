@@ -694,3 +694,27 @@ def test_elenca_file_creati_solo_progetto_aperto(ambiente, tmp_path, monkeypatch
     assert len(_j.dumps(out)) < 40000 and out["totale_mb"] == 0.2
     assert lavoro.elenca_file_creati(tutti=True)["totale_file"] == 510
     assert lavoro.elenca_file_creati(tutti=True)["troncato"] is True
+
+
+def test_render_sicuro_multipass_e_verifica_sul_file(ambiente, tmp_path, monkeypatch):
+    r, t = ambiente
+    reel = tmp_path / "REEL 026"; (reel / "video").mkdir(parents=True)
+    t.tracce["video"][0][0].mpi = FintoMPI("C7153.MP4", path=str(reel / "video") + "/")
+    monkeypatch.setattr(operazioni.audio, "formato", lambda path: {
+        "codec_video": "h264", "larghezza": 2160, "altezza": 3840, "profilo_video": "High",
+        "bitrate_video_kbps": 119511, "bitrate_audio_kbps": 320})
+    out = operazioni.render_sicuro("", "MASTER_4K", "Diego: esporta 4K", formato="mp4", codec="H264",
+                                   profilo="High", larghezza=2160, altezza=3840, bitrate=60000,
+                                   multipass=True, audio_kbps=320)
+    assert r.p.render_impostazioni.get("MultiPassEncode") is True and out["multipass_impostato"] is True
+    assert out["esito"] == "da_guardare"
+    assert out["diverso_dal_richiesto"] == ["video: chiesto al massimo 60000 kb/s, uscito 119511 kb/s"]
+    assert any("Entropy" in x for x in out["da_spuntare_a_mano_nel_deliver"])
+    assert r.p.jobs == []
+
+
+def test_confronta_atteso_tutto_giusto():
+    assert operazioni.confronta_atteso({"larghezza": 2160, "altezza": 3840, "profilo": "High", "audio_kbps": 320,
+                                        "bitrate_kbps": 60000},
+                                       {"larghezza": 2160, "altezza": 3840, "profilo_video": "High",
+                                        "bitrate_audio_kbps": 319.9, "bitrate_video_kbps": 60138}) == []
