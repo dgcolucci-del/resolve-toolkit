@@ -569,3 +569,20 @@ def test_colori_overlay_segnala_arancio_diventato_giallo(tmp_path):
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(rd)], check=True)
     out = grafiche.colori_overlay(str(ov), str(rd), [0.5])
     assert out["esito"] == "colori_cambiati" and "CST" in out["rimedio"]
+
+
+# ---------------------------------------------------------------- 0.2.9 (errori del REEL 026, 29 nov 2026)
+
+def test_render_completato_esce_dalla_coda(ambiente, tmp_path):
+    r, t = ambiente
+    out = operazioni.render_di_prova(0, 50, cartella=str(tmp_path / "prove"))
+    assert out["esito"] == "ok" and out["coda_svuotata"] is True
+    assert r.p.jobs == []
+
+
+def test_render_fallito_resta_in_coda(ambiente, tmp_path):
+    r, t = ambiente
+    r.p.stato_job = {"JobStatus": "Failed", "CompletionPercentage": 40}
+    with pytest.raises(ErroreToolkit, match="non completato"):
+        operazioni.render_di_prova(0, 50, cartella=str(tmp_path / "prove"))
+    assert len(r.p.jobs) == 1

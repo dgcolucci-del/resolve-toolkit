@@ -607,6 +607,16 @@ def _salva_job(info):
         json.dump(d, f)
 
 
+def _togli_dalla_coda(p, job_id) -> bool:
+    """29 nov 2026 (REEL 026): il job completato restava nella coda del Deliver; un "Render All" premuto dopo
+    rifaceva l'export sopra il master (il 4K è passato da 409 a 811 MB senza un nostro render). A render finito
+    e verificato il job si toglie dalla coda; se il render fallisce resta per la diagnosi."""
+    try:
+        return bool(p.DeleteRenderJob(job_id))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     """Stato di un render avviato da render_sicuro/render_di_prova; a fine render trova il file."""
     import json
@@ -638,6 +648,7 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
                "prossimo_passo": "misura_loudness / controllo_consegna sul WAV"}
         if tentativi:
             out["tentativi"] = tentativi
+        out["coda_svuotata"] = _togli_dalla_coda(p, job_id)
         return out
     if not info.get("solo_audio"):
         # 21 nov 2026: un render "Complete" uscito SOLO AUDIO (Export Video rimasto spento nel Deliver)
@@ -653,4 +664,7 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
            "prossimo_passo": "controllo_consegna sul file (numeri veri, non le impostazioni)"}
     if tentativi:
         out["tentativi"] = tentativi
+    out["coda_svuotata"] = _togli_dalla_coda(p, job_id)
+    if not out["coda_svuotata"]:
+        out["nota"] = "Il job è rimasto nella coda del Deliver: non premere Render All (rifarebbe l'export)."
     return out

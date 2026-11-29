@@ -247,6 +247,10 @@ class FintoProgetto:
             img = np.full((64, 36, 3), 110, np.uint8)
         Image.fromarray(np.asarray(img, np.uint8)).save(path, format="PNG"); return True
     def DeleteAllRenderJobs(self): self.jobs.clear(); return True
+    def DeleteRenderJob(self, j):
+        if j in self.jobs:
+            self.jobs.remove(j); return True
+        return False
     def LoadRenderPreset(self, p): return p == "H.264 Master"
     def SetCurrentRenderFormatAndCodec(self, f, c): return True
     def SetRenderSettings(self, s):
@@ -265,7 +269,8 @@ class FintoProgetto:
         open(os.path.join(s["TargetDir"], s["CustomName"] + ".mp4"), "wb").write(b"x" * 100)
         return True
     def IsRenderingInProgress(self): return False
-    def GetRenderJobStatus(self, j): return {"JobStatus": "Complete", "CompletionPercentage": 100}
+    def GetRenderJobStatus(self, j):
+        return getattr(self, "stato_job", None) or {"JobStatus": "Complete", "CompletionPercentage": 100}
 
 
 class FintoPM:
