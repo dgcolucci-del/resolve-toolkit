@@ -12,20 +12,33 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 - **Autocalibrazione e sondaggio:** convenzioni dell'API misurate al primo uso, funzioni disponibili controllate su ogni Mac.
 - **Registro e passaggi:** ogni comando finisce in `~/Library/Logs/ResolveToolkit/`. A fine fase `scrivi_passaggio` lascia lo stato per la chat successiva.
 
-## Comandi (55)
+## Comandi (58)
 
 | Area | Comandi |
 |---|---|
 | Avvio | `avvio_reel`, `sondaggio_api`, `regole_diego`, `elenca_timeline`, `stato_timeline` |
 | Montaggio | `inserisci_clip`, `sostituisci_clip`, `backup_timeline`, `analizza_parlato`, `proposta_tagli`, `monta_parlato`, `monta_sequenza`, `timeline_alternative`, `trascrivi`, `fotogrammi_ai_tagli` |
 | Color | `stato_color`, `uniformita_color`, `registra_controllo_scope`, `segna_modifica_color`, `color_completa`, `assegna_gruppo_colore` |
-| Grafiche | `mappa_zone`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font` |
+| Grafiche | `mappa_zone`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font`, `codifica_overlay`, `stato_overlay` |
 | Effetti | `applica_effetto` (punch_in, shake, flash, whip, blur, glow, speed_ramp), `transizione` (whip, flash, zoom, blur), `salva_fusion`, `clip_orizzontali`, `smart_reframe` |
 | Musica | `analizza_brano`, `verifica_taglio_musica`, `piano_base`, `piano_raffica` |
 | Audio | `isolamento_voce`, `misura_loudness`, `trova_silenzi`, `livelli_nei_punti`, `registra_misure_audio`, `chiudi_audio` |
 | Verifica | `render_di_prova`, `verifica_render_prova`, `controllo_consegna` |
 | Export | `render_sicuro` (solo con le parole di Diego; di default nella radice del reel; formato/codec/profilo/tag colore, es. MP4 H.265 Main10 2160x3840), `stato_render` |
-| Lavoro | `elenca_file_creati`, `sposta_nel_cestino`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+| Lavoro | `elenca_file_creati`, `pulisci_progetto`, `sposta_nel_cestino`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+
+## Novità 0.2.9 (29 nov 2026, errori trovati sul REEL 026 Nico Pierri Feste)
+
+- `render_sicuro`/`render_di_prova`: a render completato e verificato il job si toglie dalla coda del Deliver (`coda_svuotata`). Prima restava lì e un "Render All" rifaceva l'export sopra il master. Se il render fallisce il job resta per la diagnosi.
+- `render_sicuro`: nuovi `multipass` e `audio_kbps`. A fine render il file viene confrontato con risoluzione, profilo, bitrate video massimo e bitrate audio chiesti: se non torna l'esito è `da_guardare` con `diverso_dal_richiesto`. Tra le spunte manuali si aggiunge Entropy Mode.
+- `verifica_render_prova`: i fotogrammi di controllo vanno in `<reel>/_claude/frame/<file>/`, mai più cartelle `*_frame` nella radice del reel.
+- Nuovo `pulisci_progetto`: pulisce solo `<reel>/_claude` del progetto aperto, col via di Diego. Cestino di default, cancellazione definitiva solo con `definitivo=True`. Rifiuta se un file di `_claude` è usato in una timeline. Riporta file e MB liberati.
+- `mappa_zone`/`controllo_grafiche`: l'OCR ignora le scritte con meno di 3 lettere o cifre e i riquadri alti più di 300 px (lampade e cornici lette come "i)}" o come una "I" alta 1.280 px davano falsi "fuori safe zone" e azzeravano le fasce libere).
+- `uniformita_color`/`color_completa`: light leak, endcard, loghi, file in GRAFICHE e clip con composite diverso da Normal non entrano nella mediana; sono elencati in `grafiche_escluse`.
+- `elenca_file_creati`: solo il progetto aperto, con totale, MB per cartella e massimo 200 voci (prima restituiva lo storico di tutti i progetti, 565.000 caratteri). `tutti=True` per l'elenco completo.
+- `avvio_reel`: la cartella media si segnala solo se non contiene i file della timeline (prima l'avviso usciva sempre).
+- `sostituisci_clip`: il confronto finale è tra la timeline di prima e quella finale, senza contare la copia d'appoggio (riportava 50 → 51 clip).
+- Nuovi `codifica_overlay` e `stato_overlay`: sequenza PNG con alfa (`nome_00000.png`…) in ProRes 4444 con trasparenza, codificata sul Mac in background (niente limite dei 10 s degli script). Uscita di default `<reel>/GRAFICHE`, mai sovrascrive un overlay esistente; a fine codifica controlla alfa, frame, fps e dimensioni e, se richiesto, importa nel media pool.
 
 ## Novità 0.2.8 (23 nov 2026, errori trovati sul REEL 017 Prato Pescheria)
 
