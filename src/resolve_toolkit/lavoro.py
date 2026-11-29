@@ -92,6 +92,63 @@ def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
     return {"esito": "ok", "spostati_nel_cestino": spostati}
 
 
+def _file_usati_dal_progetto() -> set[str]:
+    """Percorsi di tutti i file usati nelle timeline del progetto aperto (per non pulire ciò che serve)."""
+    usati = set()
+    p = progetto()
+    for i in range(1, (p.GetTimelineCount() or 0) + 1):
+        t = p.GetTimelineByIndex(i)
+        for tipo in ("video", "audio"):
+            for tr in range(1, (t.GetTrackCount(tipo) or 0) + 1):
+                for it in t.GetItemListInTrack(tipo, tr) or []:
+                    mpi = it.GetMediaPoolItem()
+                    f = mpi.GetClipProperty("File Path") if mpi else ""
+                    if f:
+                        usati.add(os.path.abspath(f))
+    return usati
+
+
+def pulisci_progetto(conferma_diego: str, definitivo: bool = False, nome_timeline: str | None = None) -> dict:
+    """Pulizia della SOLA cartella <reel>/_claude del progetto aperto (render di prova, frame, sequenze, log).
+    29 nov 2026 (REEL 026): sposta_nel_cestino rifiutava i file non registrati (immagini di misura, sequenze PNG
+    degli overlay) e la pulizia si faceva a mano dal terminale. Qui: niente fuori da _claude, mai master,
+    GRAFICHE, girato o AUDIO, niente file usati in una timeline. Cestino del Finder (recuperabile) di default;
+    cancellazione definitiva solo se Diego la chiede (definitivo=True)."""
+    import shutil
+    from .operazioni import cartella_claude_progetto
+    if not conferma_diego.strip():
+        raise ErroreToolkit("Serve il via di Diego: riporta le sue parole in conferma_diego.")
+    c = cartella_claude_progetto(nome_timeline)
+    if not c or os.path.basename(c) != "_claude":
+        raise ErroreToolkit("Non trovo la cartella _claude del progetto aperto: non pulisco niente.")
+    radice = regole().get("cartella_progetti", "").rstrip("/") + "/"
+    if not os.path.abspath(c).startswith(radice):
+        raise ErroreToolkit(f"{c} non è dentro {radice}: non pulisco niente.")
+    if not os.path.isdir(c):
+        return {"esito": "ok", "cartella": c, "file": 0, "mb_liberati": 0.0, "nota": "Già pulita: _claude non c'è."}
+    tutti, byte = [], 0
+    for r, _, files in os.walk(c):
+        for f in files:
+            pf = os.path.join(r, f)
+            tutti.append(os.path.abspath(pf))
+            byte += os.path.getsize(pf) if os.path.isfile(pf) else 0
+    in_uso = sorted(set(tutti) & _file_usati_dal_progetto())
+    if in_uso:
+        raise ErroreToolkit(f"Questi file di _claude sono usati in una timeline, non pulisco: {in_uso[:10]}")
+    if definitivo:
+        shutil.rmtree(c)
+        modo = "cancellata definitivamente"
+    else:
+        script = f'tell application "Finder" to delete POSIX file "{c}"'
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise ErroreToolkit(f"Cestino fallito per {c}: {r.stderr.strip()}")
+        modo = "spostata nel Cestino (recuperabile finché non lo svuoti)"
+    if os.path.exists(c):
+        raise ErroreToolkit(f"{c} è ancora lì dopo la pulizia: controllare a mano.")
+    return {"esito": "ok", "cartella": c, "modo": modo, "file": len(tutti), "mb_liberati": round(byte / 1e6, 1)}
+
+
 # ---------------------------------------------------------------- archivio asset e salvataggio
 
 def importa_asset(percorsi: list[str], cartella_media_pool: str = "") -> dict:

@@ -598,3 +598,38 @@ def test_frame_di_controllo_dentro_claude(tmp_path):
     altrove = tmp_path / "Desktop" / "x.mp4"
     assert "_claude" not in audio.cartella_frame_controllo(str(altrove))
     assert not str(audio.cartella_frame_controllo(str(master))).endswith("_frame")
+
+
+def _reel_con_claude(tmp_path, monkeypatch, t):
+    reel = tmp_path / "Progetti Video 2026" / "Nico" / "REEL 026"
+    (reel / "video").mkdir(parents=True)
+    (reel / "_claude" / "ov").mkdir(parents=True)
+    (reel / "_claude" / "prova_1.mov").write_bytes(b"x" * 1000)
+    (reel / "_claude" / "ov" / "sub_00001.png").write_bytes(b"y" * 500)
+    (reel / "MASTER.mp4").write_bytes(b"m")
+    t.tracce["video"][0][0].mpi = FintoMPI("C7153.MP4", path=str(reel / "video") + "/")
+    monkeypatch.setattr(lavoro, "regole", lambda: {"cartella_progetti": str(tmp_path / "Progetti Video 2026")})
+    return reel
+
+
+def test_pulisci_progetto_solo_claude(ambiente, tmp_path, monkeypatch):
+    r, t = ambiente
+    reel = _reel_con_claude(tmp_path, monkeypatch, t)
+    with pytest.raises(ErroreToolkit, match="via di Diego"):
+        lavoro.pulisci_progetto("")
+    out = lavoro.pulisci_progetto("Diego: cancella definitivamente _claude", definitivo=True)
+    assert out["file"] == 2 and out["mb_liberati"] == 0.0 and not (reel / "_claude").exists()
+    assert (reel / "MASTER.mp4").exists() and (reel / "video").exists()
+    assert lavoro.pulisci_progetto("Diego: ok", definitivo=True)["file"] == 0
+
+
+def test_pulisci_progetto_rifiuta_file_in_uso_e_fuori_progetti(ambiente, tmp_path, monkeypatch):
+    r, t = ambiente
+    reel = _reel_con_claude(tmp_path, monkeypatch, t)
+    t.tracce["video"][0][1].mpi = FintoMPI("sub_00001.png", path=str(reel / "_claude" / "ov") + "/")
+    with pytest.raises(ErroreToolkit, match="usati in una timeline"):
+        lavoro.pulisci_progetto("Diego: ok", definitivo=True)
+    assert (reel / "_claude").exists()
+    monkeypatch.setattr(lavoro, "regole", lambda: {"cartella_progetti": "/Volumes/Altro"})
+    with pytest.raises(ErroreToolkit, match="non è dentro"):
+        lavoro.pulisci_progetto("Diego: ok", definitivo=True)

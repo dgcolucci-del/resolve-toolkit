@@ -407,6 +407,14 @@ def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
 
 
 @comando
+def pulisci_progetto(conferma_diego: str, definitivo: bool = False, nome_timeline: str = "") -> dict:
+    """Pulisce SOLO <reel>/_claude del progetto aperto (prove, frame, sequenze, log), col via di Diego.
+    Cestino di default; definitivo=True solo se Diego chiede la cancellazione definitiva.
+    Mai master, GRAFICHE, girato, AUDIO o file usati in una timeline."""
+    return lavoro.pulisci_progetto(conferma_diego, definitivo, nome_timeline or None)
+
+
+@comando
 def importa_asset(percorsi: list[str], cartella_media_pool: str = "") -> dict:
     """Importa nel media pool file dall'archivio Tokiro 01/SFX o dalle cartelle dei progetti
     (Progetti Video 2026, compresi overlay e grafiche in <progetto>/_claude)."""
