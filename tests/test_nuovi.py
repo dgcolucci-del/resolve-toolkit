@@ -739,3 +739,54 @@ def test_avvio_cartella_media_giusta_non_segnalata(ambiente, tmp_path, monkeypat
                         if k is None else base.get(k))
     out = avvio.avvio_reel("nico-pierri")
     assert any("ereditata" in x for x in out["problemi"])
+
+
+def _sequenza(cartella, n=6, modo="RGBA", salta=None):
+    from PIL import Image
+    cartella.mkdir(parents=True, exist_ok=True)
+    for k in range(n):
+        if k == salta:
+            continue
+        im = Image.new(modo, (64, 112), (0, 0, 0, 0) if modo == "RGBA" else (0, 0, 0))
+        if modo == "RGBA":
+            im.paste((246, 239, 226, 255), (10, 80, 54, 90))
+        im.save(cartella / f"sub_{k:05d}.png")
+
+
+def test_overlay_rifiuta_buchi_e_senza_alfa(tmp_path):
+    from resolve_toolkit import overlay
+    _sequenza(tmp_path / "a", salta=3)
+    with pytest.raises(ErroreToolkit, match="mancanti"):
+        overlay.analizza_sequenza(str(tmp_path / "a"))
+    _sequenza(tmp_path / "b", modo="RGB")
+    with pytest.raises(ErroreToolkit, match="alfa"):
+        overlay.analizza_sequenza(str(tmp_path / "b"))
+    _sequenza(tmp_path / "c")
+    assert overlay.analizza_sequenza(str(tmp_path / "c"))["frame"] == 6
+
+
+@pytest.mark.senza_video
+def test_overlay_codifica_in_background_e_verifica(tmp_path, monkeypatch):
+    import shutil, time as _t
+    from resolve_toolkit import overlay
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg non disponibile")
+    monkeypatch.setattr(overlay, "CARTELLA", str(tmp_path / "tk"))
+    monkeypatch.setattr(overlay.audio, "_ffmpeg", lambda nome="ffmpeg": shutil.which(nome))
+    progetti = tmp_path / "Progetti Video 2026"
+    monkeypatch.setattr(overlay, "regole", lambda: {"cartella_progetti": str(progetti)})
+    seq = progetti / "Nico" / "REEL 026" / "_claude" / "ov" / "sub"
+    _sequenza(seq, n=10)
+    out = overlay.codifica_overlay(str(seq), "Sottotitoli_V3", fps=25)
+    assert out["esito"] == "in_corso" and out["uscita"] == str(progetti / "Nico" / "REEL 026" / "GRAFICHE" / "Sottotitoli_V3.mov")
+    for _ in range(100):
+        st = overlay.stato_overlay(out["job_id"])
+        if st["esito"] != "in_corso":
+            break
+        _t.sleep(0.2)
+    assert st["esito"] == "ok", st
+    assert "a" in st["formato"]["pix_fmt"].replace("yuv", "") and st["formato"]["frame_video"] == 10
+    with pytest.raises(ErroreToolkit, match="esiste già"):
+        overlay.codifica_overlay(str(seq), "Sottotitoli_V3", fps=25)
+    with pytest.raises(ErroreToolkit, match="dentro"):
+        overlay.codifica_overlay(str(seq), "X", fps=25, cartella_uscita=str(tmp_path / "Desktop"))

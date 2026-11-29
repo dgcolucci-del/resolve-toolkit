@@ -14,7 +14,7 @@ except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server
 
 from . import (audio, avvio, color, config, effetti, grafiche, lavoro, montaggio, musica, operazioni,
-               registro, regole, stato)
+               overlay, registro, regole, stato)
 from .connessione import ErroreToolkit
 
 ISTRUZIONI = (
@@ -417,6 +417,19 @@ def pulisci_progetto(conferma_diego: str, definitivo: bool = False, nome_timelin
     Cestino di default; definitivo=True solo se Diego chiede la cancellazione definitiva.
     Mai master, GRAFICHE, girato, AUDIO o file usati in una timeline."""
     return lavoro.pulisci_progetto(conferma_diego, definitivo, nome_timeline or None)
+
+
+@comando
+def codifica_overlay(cartella_png: str, nome_file: str, fps: float = 25.0, cartella_uscita: str = "") -> dict:
+    """Sequenza PNG con alfa (nome_00000.png...) -> ProRes 4444 con trasparenza, sul Mac in background.
+    Uscita di default: <reel>/GRAFICHE. Risponde subito "in_corso": poi stato_overlay(job_id)."""
+    return overlay.codifica_overlay(cartella_png, nome_file, fps, cartella_uscita)
+
+
+@comando
+def stato_overlay(job_id: str, importa: bool = False, cartella_media_pool: str = "") -> dict:
+    """Fine codifica overlay: controlla alfa, frame, fps e dimensioni; importa=True lo mette nel media pool."""
+    return overlay.stato_overlay(job_id, importa, cartella_media_pool)
 
 
 @comando

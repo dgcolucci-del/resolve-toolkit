@@ -116,6 +116,7 @@ def formato(path: str) -> dict:
         "frequenza_audio": int(audio["sample_rate"]) if audio and audio.get("sample_rate") else None,
         "canali_audio": audio and audio.get("channels"),
         "durata_s": float(info.get("format", {}).get("duration", 0) or 0),
+        "frame_video": int(video["nb_frames"]) if video and str(video.get("nb_frames", "")).isdigit() else None,
     }
 
 
