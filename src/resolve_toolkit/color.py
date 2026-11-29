@@ -142,6 +142,27 @@ def _e_overlay(item) -> bool:
     return False
 
 
+PAROLE_GRAFICA = ("lightleak", "light_leak", "light leak", "leak", "endcard", "end card", "end_card", "logo",
+                  "flare", "film burn", "filmburn", "bokeh", "particelle")
+
+
+def _e_grafica(item) -> bool:
+    """Light leak, endcard, loghi e altre grafiche: non sono girato da uniformare.
+    29 nov 2026 (REEL 026): light leak su V2 ed endcard comparivano sempre tra le clip "fuori media"."""
+    nome = (item.GetName() or "").lower()
+    if any(k in nome for k in PAROLE_GRAFICA):
+        return True
+    mpi = item.GetMediaPoolItem() if hasattr(item, "GetMediaPoolItem") else None
+    f = (mpi.GetClipProperty("File Path") or "") if mpi else ""
+    if "/grafiche/" in f.lower():
+        return True
+    try:
+        modo = item.GetProperty("CompositeMode")
+    except Exception:  # noqa: BLE001
+        modo = None
+    return modo not in (None, 0, "0", "Normal")
+
+
 def etichetta(tr: int, i: int, item) -> str:
     return f"V{tr}_{i:03d}_{item.GetName()}"
 
@@ -152,9 +173,12 @@ def uniformita(nome_timeline: str | None = None, cartella: str = "") -> dict:
     t = trova_timeline(nome_timeline)
     progetto().SetCurrentTimeline(t)
     cartella = cartella or os.path.join(immagini.CARTELLA_TEMP, "uniformita", time.strftime("%Y%m%d-%H%M%S"))
-    misure, file, coperte, ids = {}, {}, [], {}
+    misure, file, coperte, ids, grafiche = {}, {}, [], {}, []
     for tr, i, item in _clip_video(t):
         if _e_overlay(item):
+            continue
+        if _e_grafica(item):
+            grafiche.append(etichetta(tr, i, item))
             continue
         nome = etichetta(tr, i, item)
         tratti = _tratti_visibili(t, tr, item)
@@ -173,7 +197,7 @@ def uniformita(nome_timeline: str | None = None, cartella: str = "") -> dict:
         file[nome] = path
         ids[nome] = item.GetUniqueId()
     return {"esito": "ok", "misure": misure, "fuori_media": immagini.fuori_media(misure), "file": file,
-            "id": ids, "coperte_interamente": coperte,
+            "id": ids, "coperte_interamente": coperte, "grafiche_escluse": grafiche,
             "nota": "Le etichette (V1_003_nome) e gli id valgono anche in registra_controllo_scope e segna_modifica_color.",
             "attenzione": "Questi numeri NON sostituiscono gli scope di Resolve: servono solo a sapere dove guardare."}
 

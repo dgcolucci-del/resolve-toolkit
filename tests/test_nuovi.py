@@ -654,3 +654,23 @@ def test_controllo_grafiche_ignora_lampade(monkeypatch, tmp_path):
         {"tipo": "testo", "testo": "apertura straordinaria", "x": 300, "y": 1400, "w": 480, "h": 50}]})
     out = grafiche.controllo_grafiche([str(f)])
     assert out["esito"] == "ok" and out["problemi"] == []
+
+
+def test_uniformita_esclude_light_leak_ed_endcard(ambiente, tmp_path, monkeypatch):
+    r, t = ambiente
+    t.tracce["video"].append([FintoItem("NicoPierri_LightLeak_Caldo_A.mov", 90000, 90016, 0)])
+    endcard = FintoItem("Fondo_Natale_v2.mov", 90150, 90200, 0,
+                        mpi=FintoMPI("Fondo_Natale_v2.mov", path="/Volumes/T/REEL 026/GRAFICHE/"))
+    t.tracce["video"][0].append(endcard)
+    screen = FintoItem("Glow.mov", 90020, 90030, 0); screen.SetProperty("CompositeMode", 3)
+    t.tracce["video"][1].append(screen)
+    misurate = []
+    monkeypatch.setattr(immagini, "esporta_frame", lambda tl, f, p: misurate.append(p) or p)
+    monkeypatch.setattr(immagini, "carica_rgb", lambda p: None)
+    monkeypatch.setattr(immagini, "analizza_colore", lambda rgb, visi=None: {"pelle": 0})
+    monkeypatch.setattr(immagini, "fuori_media", lambda m: [k for k in m if "Leak" in k or "Fondo" in k])
+    monkeypatch.setattr(color, "registra_file", lambda *a: None)
+    out = color.uniformita(cartella=str(tmp_path))
+    assert out["fuori_media"] == []
+    assert len(out["grafiche_escluse"]) == 3
+    assert not any("Leak" in m or "Fondo" in m or "Glow" in m for m in misurate)
