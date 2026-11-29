@@ -395,9 +395,10 @@ def chiudi_audio(file_mix: str) -> dict:
 # ================================================================ file, passaggi, stili
 
 @comando
-def elenca_file_creati() -> dict:
-    """File di prova creati dal toolkit, da mostrare a Diego prima di qualsiasi pulizia."""
-    return lavoro.elenca_file_creati()
+def elenca_file_creati(tutti: bool = False) -> dict:
+    """File di prova creati dal toolkit nel progetto aperto (totale, MB per cartella, max 200 voci),
+    da mostrare a Diego prima di qualsiasi pulizia. tutti=True: ogni progetto."""
+    return lavoro.elenca_file_creati(tutti)
 
 
 @comando

@@ -66,12 +66,41 @@ def registra_file(path: str, motivo: str) -> None:
     _json_scrivi(f, elenco)
 
 
-def elenca_file_creati() -> dict:
+MAX_VOCI_ELENCO = 200
+
+
+def elenca_file_creati(tutti: bool = False, nome_timeline: str | None = None) -> dict:
+    """File creati dal toolkit ANCORA presenti, del progetto aperto (cartella del reel + temporanei del toolkit).
+    29 nov 2026 (REEL 026): restituiva lo storico di tutti i progetti (565.000 caratteri), illeggibile.
+    Ora: totale, MB per cartella e al massimo 200 voci; tutti=True per l'elenco di ogni progetto."""
+    from collections import defaultdict
     elenco = _json_leggi(os.path.join(CARTELLA, "file_creati.json"), [])
+    reel = ""
+    if not tutti:
+        try:
+            from .operazioni import cartella_reel
+            reel = cartella_reel(nome_timeline)
+        except Exception:  # noqa: BLE001 - senza Resolve: niente filtro per progetto
+            reel = ""
+    visti, presenti = set(), []
     for e in elenco:
-        e["esiste"] = os.path.exists(e["file"])
-    return {"esito": "ok", "file": [e for e in elenco if e["esiste"]],
-            "nota": "Elenco da mostrare a Diego. Si cancella solo col suo via (sposta_nel_cestino)."}
+        f = e["file"]
+        if f in visti or not os.path.exists(f):
+            continue
+        visti.add(f)
+        if reel and not os.path.abspath(f).startswith(reel.rstrip("/") + "/"):
+            continue
+        presenti.append({**e, "byte": os.path.getsize(f) if os.path.isfile(f) else 0})
+    per_cartella = defaultdict(lambda: {"file": 0, "mb": 0.0})
+    for e in presenti:
+        c = per_cartella[os.path.dirname(e["file"])]
+        c["file"] += 1
+        c["mb"] = round(c["mb"] + e["byte"] / 1e6, 1)
+    return {"esito": "ok", "progetto": reel or "tutti", "totale_file": len(presenti),
+            "totale_mb": round(sum(e["byte"] for e in presenti) / 1e6, 1),
+            "per_cartella": dict(per_cartella), "file": presenti[:MAX_VOCI_ELENCO],
+            "troncato": len(presenti) > MAX_VOCI_ELENCO,
+            "nota": "Elenco da mostrare a Diego. Si cancella solo col suo via (pulisci_progetto o sposta_nel_cestino)."}
 
 
 def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:

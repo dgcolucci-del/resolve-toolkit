@@ -674,3 +674,23 @@ def test_uniformita_esclude_light_leak_ed_endcard(ambiente, tmp_path, monkeypatc
     assert out["fuori_media"] == []
     assert len(out["grafiche_escluse"]) == 3
     assert not any("Leak" in m or "Fondo" in m or "Glow" in m for m in misurate)
+
+
+def test_elenca_file_creati_solo_progetto_aperto(ambiente, tmp_path, monkeypatch):
+    import json, json as _j
+    r, t = ambiente
+    monkeypatch.setattr(lavoro, "CARTELLA", str(tmp_path / "tk"))
+    (tmp_path / "tk").mkdir()
+    voci = []
+    for prog in ("REEL 026", "REEL 017", "REEL 011"):
+        d = tmp_path / prog / "_claude"; d.mkdir(parents=True); (tmp_path / prog / "video").mkdir()
+        for k in range(170):
+            f = d / f"prova_{k}.png"; f.write_bytes(b"x" * 1000)
+            voci.append({"file": str(f), "motivo": "test", "ora": "2026-11-29 10:00"})
+    (tmp_path / "tk" / "file_creati.json").write_text(json.dumps(voci))
+    t.tracce["video"][0][0].mpi = FintoMPI("C7153.MP4", path=str(tmp_path / "REEL 026" / "video") + "/")
+    out = lavoro.elenca_file_creati()
+    assert out["totale_file"] == 170 and all("REEL 026" in e["file"] for e in out["file"])
+    assert len(_j.dumps(out)) < 40000 and out["totale_mb"] == 0.2
+    assert lavoro.elenca_file_creati(tutti=True)["totale_file"] == 510
+    assert lavoro.elenca_file_creati(tutti=True)["troncato"] is True
