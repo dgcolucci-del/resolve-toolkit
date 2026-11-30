@@ -112,13 +112,44 @@ def croma_e_timbro(x: np.ndarray, sr: int, battiti_s: np.ndarray):
     return _per_battito(croma, fb), _per_battito(timbro, fb, np.mean)
 
 
-def griglia_da_battiti(battiti_s: np.ndarray, cambio_armonico: np.ndarray, novita_timbrica: np.ndarray) -> dict:
-    """Logica pura (testabile): fase del primo battito della battuta e inizio delle frasi."""
+def fase_da_primi_battiti(battiti_s, primi_battiti_s, bpb: int, tolleranza_s: float = 0.07) -> dict:
+    """Voto della fase (quale battito è il primo della battuta) con i primi-di-battuta di Beat This!.
+    Per ogni fase k conta quanti primi-di-battuta cadono entro 70 ms da un battito di indice k, k+bpb, ..."""
+    b = np.asarray(battiti_s, dtype=float)
+    d = np.asarray(primi_battiti_s, dtype=float)
+    if len(b) < bpb or len(d) == 0:
+        return {"fase": None, "voti": [], "accordo": 0.0}
+    voti = []
+    for k in range(bpb):
+        sel = b[k::bpb]
+        voti.append(int(sum(np.min(np.abs(sel - x)) <= tolleranza_s for x in d)))
+    fase = int(np.argmax(voti))
+    return {"fase": fase, "voti": voti, "accordo": round(voti[fase] / len(d), 3)}
+
+
+def sfasamento_griglie(battiti_s, battiti_altri_s) -> dict:
+    """Di quanto i battiti di un altro metodo cadono prima/dopo quelli della griglia (mediana, in ms).
+    30 nov 2026: su una base di prova con hi-hat in levare la griglia numpy si era agganciata ai LEVARI
+    (0,24-0,74 s invece di 0,5-1,0 s), Beat This! no; su Maison House le due griglie erano sfasate di 141 ms."""
+    b = np.asarray(battiti_s, dtype=float)
+    a = np.asarray(battiti_altri_s, dtype=float)
+    if len(b) < 2 or len(a) == 0:
+        return {"sfasamento_ms": None, "sfasate": False}
+    diff = np.array([x - b[np.argmin(np.abs(b - x))] for x in a])
+    med = float(np.median(diff))
+    vicini = float(np.mean(np.abs(diff - med) < 0.035))
+    return {"sfasamento_ms": round(med * 1000, 1), "sfasate": abs(med) > 0.035, "coerenza": round(vicini, 3)}
+
+
+def griglia_da_battiti(battiti_s: np.ndarray, cambio_armonico: np.ndarray, novita_timbrica: np.ndarray,
+                       fase_forzata: int | None = None) -> dict:
+    """Logica pura (testabile): fase del primo battito della battuta e inizio delle frasi.
+    fase_forzata: fase già decisa da un altro metodo (Beat This!), altrimenti dal cambio armonico."""
     r = regole()["musica"]
     bpb, fr = r["battiti_per_battuta"], r["battute_per_frase"]
     n = len(battiti_s)
     fasi = [float(np.mean(cambio_armonico[k::bpb])) if len(cambio_armonico[k::bpb]) else 0 for k in range(bpb)]
-    fase = int(np.argmax(fasi))
+    fase = int(np.argmax(fasi)) if fase_forzata is None else int(fase_forzata)
     battute = list(range(fase, n, bpb))
     passo = bpb * fr
     candidati = []
@@ -131,7 +162,30 @@ def griglia_da_battiti(battiti_s: np.ndarray, cambio_armonico: np.ndarray, novit
             "forza_fasi": [round(x, 4) for x in fasi]}
 
 
-def analizza_brano(file: str, bpm_artlist: float | None = None) -> dict:
+def leggi_beat_this(percorso: str) -> dict:
+    """Risultato di cloud/battute.py (Beat This!, girato nel cloud): battiti, primi-di-battuta, BPM dalle battute."""
+    import json
+    with open(percorso) as f:
+        d = json.load(f)
+    if d.get("metodo") != "beat_this_final0_onnx":
+        raise ErroreToolkit(f"{percorso} non è un risultato di cloud/battute.py.")
+    battute = np.asarray(d.get("battute_s", []), dtype=float)
+    out = {"battiti_s": d.get("battiti_s", []), "battute_s": battute.tolist(),
+           "battiti_per_battuta": d.get("battiti_per_battuta") or regole()["musica"]["battiti_per_battuta"]}
+    if len(battute) >= 3:
+        intervalli = np.diff(battute)
+        med = float(np.median(intervalli))
+        regolari = np.abs(intervalli / med - 1) < 0.08
+        out["bpm_dalle_battute"] = round(60 * out["battiti_per_battuta"] / float(np.mean(intervalli[regolari])), 2)
+        out["battute_regolari"] = round(float(regolari.mean()), 3)
+    return out
+
+
+def analizza_brano(file: str, bpm_artlist: float | None = None, battiti_json: str = "") -> dict:
+    """battiti_json: risultato di cloud/battute.py (Beat This!) per lo stesso brano. Il tempo resta quello
+    della griglia regolare misurata qui (sulle basi Artlist del 30 nov 2026 è stata la più precisa: War Drums
+    117,42 vs Artlist 117, Get Funky 95,0 vs 95, Maison House 109,95 vs 110); Beat This! decide il PRIMO
+    BATTITO DELLA BATTUTA (il punto debole: tagli a metà frase su CORSET) e fa da secondo parere sul BPM."""
     from .audio import leggi_pcm
     y, sr = leggi_pcm(file, SR)
     if len(y) < sr * 8:
@@ -150,7 +204,14 @@ def analizza_brano(file: str, bpm_artlist: float | None = None) -> dict:
     croma, timbro = croma_e_timbro(y, sr, battiti)
     cambio = np.r_[0, np.linalg.norm(np.diff(croma, axis=1), axis=0)]
     novita = np.r_[0, np.linalg.norm(np.diff(timbro, axis=1), axis=0)]
-    g = griglia_da_battiti(battiti, cambio, novita)
+    esterno, voto, sfas = None, None, None
+    if battiti_json:
+        esterno = leggi_beat_this(battiti_json)
+        sfas = sfasamento_griglie(battiti, esterno["battiti_s"])
+        voto = fase_da_primi_battiti(battiti, esterno["battute_s"], regole()["musica"]["battiti_per_battuta"])
+    fase = (voto["fase"] if voto and not sfas["sfasate"] and voto["fase"] is not None and voto["accordo"] >= 0.5
+            else None)
+    g = griglia_da_battiti(battiti, cambio, novita, fase_forzata=fase)
     finestra = int(0.05 * sr)
     n_f = len(y) // finestra
     rms = np.sqrt((y[: n_f * finestra].reshape(n_f, finestra) ** 2).mean(axis=1))
@@ -164,9 +225,27 @@ def analizza_brano(file: str, bpm_artlist: float | None = None) -> dict:
             if abs(bpm_misurato * mult - bpm_artlist) <= 0.5:
                 confronto = f"coincide con Artlist ({bpm_artlist})" + ("" if mult == 1 else f" (misurato ×{mult})")
                 break
+    secondo = {}
+    if esterno:
+        b2 = esterno.get("bpm_dalle_battute")
+        secondo = {"bpm_beat_this": b2,
+                   "due_metodi_concordano": bool(b2 and any(abs(bpm_misurato * m - b2) <= 0.5 for m in (1, 2, 0.5))),
+                   "battute_regolari_beat_this": esterno.get("battute_regolari"),
+                   "fase_primo_battito_da": "beat_this" if fase is not None else "cambio_armonico",
+                   "voti_fase": voto["voti"] if voto else [], "accordo_fase": voto["accordo"] if voto else 0,
+                   **sfas}
+        if b2 and not secondo["due_metodi_concordano"]:
+            confronto += f"; ATTENZIONE: Beat This! dice {b2}"
+        if sfas["sfasate"]:
+            secondo["battiti_beat_this_s"] = esterno["battiti_s"]
+            secondo["battute_beat_this_s"] = esterno["battute_s"]
+            secondo["da_fare"] = (f"Le due griglie sono sfasate di {sfas['sfasamento_ms']} ms: non battono sullo stesso punto (una delle due è su un levare o su una suddivisione). "
+                                  "Prima di tagliare ascoltare un tratto con i marker di tutte e due e far scegliere a Diego.")
     return {
-        "esito": "ok" if "coincide" in confronto else "bpm_non_confermato",
+        "esito": ("griglie_da_verificare_all_ascolto" if secondo.get("sfasate") else
+                  "ok" if "coincide" in confronto and not confronto.count("ATTENZIONE") else "bpm_non_confermato"),
         "bpm_misurato": bpm_misurato, "bpm_artlist": bpm_artlist, "confronto_bpm": confronto,
+        "secondo_parere": secondo or None,
         "durata_battito_s": round(periodo, 4),
         "irregolarita_battiti": round(regolarita, 3),
         "battiti_s": [round(float(x), 3) for x in battiti],

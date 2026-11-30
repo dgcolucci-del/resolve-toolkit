@@ -15,6 +15,10 @@ from .regole import regole
 from .stato import fotografia
 
 VENDOR = "/Volumes/Tokiro 01/Progetti Video 2026/vendor"
+# whisper.cpp compilato da Diego il 30 nov 2026 con Metal: sulla Radeon Pro 580X il testo del campione era giusto
+# (24-28 s per 11 s di audio, la preparazione della GPU solo al primo avvio). Se c'è, si usa questo con la GPU;
+# se il risultato esce "sospetto" si rifà da solo su CPU (-ng), come nella versione nel vendor.
+WHISPER_METAL = os.path.expanduser("~/whisper.cpp")
 
 
 def segmenti_parlato(silenzi: list[dict], durata_s: float, margine_s: float | None = None,
@@ -526,9 +530,18 @@ def _in_esecuzione(coda: list[dict]) -> dict | None:
     return None
 
 
+def scegli_whisper(forza_cpu: bool = False, modello: str = "") -> tuple[str, str, bool]:
+    """(whisper-cli, modello, usa_gpu). Prima il whisper.cpp con Metal in ~/whisper.cpp, poi quello nel vendor (CPU)."""
+    cli_m = os.path.join(WHISPER_METAL, "build/bin/whisper-cli")
+    mod_m = os.path.join(WHISPER_METAL, "models/ggml-large-v3.bin")
+    if not forza_cpu and os.path.exists(cli_m) and (modello or os.path.exists(mod_m)):
+        return cli_m, modello or mod_m, True
+    return (os.path.join(VENDOR, "whisper.cpp/build/bin/whisper-cli"),
+            modello or os.path.join(VENDOR, "whisper.cpp/models/ggml-large-v3.bin"), False)
+
+
 def _avvia_whisper(voce: dict, lingua: str, modello: str) -> dict:
-    cli = os.path.join(VENDOR, "whisper.cpp/build/bin/whisper-cli")
-    modello = modello or os.path.join(VENDOR, "whisper.cpp/models/ggml-large-v3.bin")
+    cli, modello, gpu = scegli_whisper(voce.get("forza_cpu", False), modello)
     for p_ in (cli, modello):
         if not os.path.exists(p_):
             raise ErroreToolkit(f"Non trovo {p_}.")
@@ -539,14 +552,16 @@ def _avvia_whisper(voce: dict, lingua: str, modello: str) -> dict:
                    check=True, timeout=60)
     durata = os.path.getsize(wav) / 32000  # 16 kHz mono 16 bit
     log = os.path.join(tmp, "whisper.log")
+    cmd = [cli, "-m", modello, "-f", wav, "-l", voce.get("lingua", lingua), "-ml", "1", "-sow", "-ojf", "-of", voce["base"]]
+    if not gpu:
+        # -ng: col whisper.cpp vecchio del vendor Metal dava testo spazzatura (SIMEL 005, 21 nov 2026)
+        cmd.insert(-4, "-ng")
     with open(log, "w") as lf:
-        # -ng: sull'iMac (Radeon Pro 580X) whisper con Metal dava testo spazzatura (SIMEL 005, 21 nov 2026);
-        # su CPU è più lento ma corretto. NON CONFERMATO finché non si riprova sull'iMac.
-        proc = subprocess.Popen([cli, "-m", modello, "-f", wav, "-l", voce.get("lingua", lingua), "-ml", "1",
-                                 "-sow", "-ng", "-ojf", "-of", voce["base"]],
-                                stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
-    voce.update({"pid": proc.pid, "avvio": time.time(), "log": log, "stima_s": round(durata * 6),
-                 "durata_audio_s": round(durata, 1)})
+        proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+    if gpu:
+        open(voce["base"] + ".gpu", "w").close()  # per rifarla su CPU se esce sospetta
+    voce.update({"pid": proc.pid, "avvio": time.time(), "log": log, "gpu": gpu,
+                 "stima_s": round(durata * (3 if gpu else 6)), "durata_audio_s": round(durata, 1)})
     return voce
 
 
@@ -588,7 +603,21 @@ def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
             v = next((x for x in coda if x["base"] == b), None)
             if not v or not v.get("pid") or not _vivo(v["pid"]):
                 _avanza_coda(lingua, modello)
-                return _leggi_trascrizione(b, file_audio)
+                r = _leggi_trascrizione(b, file_audio)
+                if r["esito"] == "sospetto" and os.path.exists(b + ".gpu"):
+                    # uscita strana con la GPU: si rifà su CPU, la vecchia resta come .gpu_sospetta.json
+                    os.replace(b + ".json", b + ".gpu_sospetta.json")
+                    os.remove(b + ".gpu")
+                    coda = _leggi_coda()
+                    coda.append({"file": os.path.abspath(file_audio), "base": b, "lingua": lingua,
+                                 "messa_in_coda": time.time(), "forza_cpu": True})
+                    _scrivi_coda(coda)
+                    _avanza_coda(lingua, modello)
+                    return {"esito": "in_corso", "motivo": "con la GPU è uscito un testo sospetto: la rifaccio su CPU",
+                            "prossimo_passo": "richiama trascrivi con lo stesso file tra 30-60 s"}
+                if os.path.exists(b + ".gpu"):
+                    os.remove(b + ".gpu")
+                return r
     coda = _leggi_coda()
     v = next((x for x in coda if x["base"] == base), None)
     if v and v.get("errore"):
@@ -616,3 +645,54 @@ def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
     return {"esito": "in_coda", "posizione": pos,
             "in_corso_ora": os.path.basename(corrente["file"]) if corrente else None,
             "prossimo_passo": "le trascrizioni girano una alla volta: richiama trascrivi con lo stesso file tra 30-60 s"}
+
+
+# ---------------------------------------------------------------- tempi parola da WhisperX (cloud)
+def tempi_parole_allineati(file_json: str, file_audio: str = "", fps: float = 25.0, confronta_con: str = "",
+                           soglia_frame: int = 2) -> dict:
+    """Legge il risultato di cloud/allinea_parole.py (WhisperX, allineamento forzato wav2vec2 fatto nel cloud).
+    Formato d'uscita uguale a trascrivi: [{"testo","inizio_s","fine_s"}], più i frame. Con file_audio chiude
+    l'ultima parola sulla voce vera (WhisperX la allunga fino alla fine del segmento). Con confronta_con (un
+    .trascrizione.json di whisper.cpp o del Toolkit) dice parola per parola di quanti frame differiscono.
+    30 nov 2026, Piero Angela C6995: whisper metteva "Oggi" a 0,00 s, WhisperX a 1,20 s, voce vera da 1,17 s."""
+    with open(file_json) as f:
+        d = json.load(f)
+    if d.get("metodo") != "whisperx_wav2vec2":
+        raise ErroreToolkit(f"{file_json} non è un risultato di cloud/allinea_parole.py.")
+    parole = [{"testo": p["testo"], "inizio_s": p["inizio_s"], "fine_s": p["fine_s"],
+               "affidabilita": p.get("affidabilita")} for p in d.get("parole", [])]
+    if not parole:
+        raise ErroreToolkit("Nessuna parola nell'allineamento.")
+    chiusa = 0
+    if file_audio:
+        chiusa = chiudi_ultima_parola(parole, _db_10ms(file_audio))
+    for p in parole:
+        p["inizio_s"], p["fine_s"] = float(p["inizio_s"]), float(p["fine_s"])  # niente numpy nel JSON di risposta
+        p.pop("fine_whisper_s", None)
+        p["inizio_frame"] = int(round(p["inizio_s"] * fps))
+        p["fine_frame"] = int(round(p["fine_s"] * fps))
+    out = {"esito": "ok", "metodo": "whisperx_wav2vec2", "parole": parole,
+           "testo": " ".join(p["testo"] for p in parole),
+           "parole_interpolate": d.get("parole_interpolate", []), "parole_deboli": d.get("parole_deboli", []),
+           "ultima_parola_chiusa_sulla_voce": bool(chiusa)}
+    if confronta_con:
+        with open(confronta_con) as f:
+            altra = json.load(f)
+        if "transcription" in altra:
+            altre = [(s["text"].strip(), s["offsets"]["from"] / 1000) for s in altra["transcription"] if s["text"].strip()]
+        else:
+            altre = [(p["testo"], p["inizio_s"]) for p in altra.get("parole", [])]
+        diverse = []
+        for (t, ini), p in zip(altre, parole):
+            df = int(round((ini - p["inizio_s"]) * fps))
+            if abs(df) > soglia_frame:
+                diverse.append({"parola": p["testo"], "whisperx_s": p["inizio_s"], "altra_s": round(ini, 3),
+                                "differenza_frame": df})
+        out["confronto"] = {"parole_confrontate": min(len(altre), len(parole)),
+                            "testi_uguali": [a[0] for a in altre] == [p["testo"] for p in parole],
+                            "oltre_soglia": diverse, "soglia_frame": soglia_frame}
+        if diverse:
+            out["esito"] = "tempi_diversi"
+    if out["parole_interpolate"] or out["parole_deboli"]:
+        out["nota"] = "Parole interpolate o deboli: controllare quei punti all'ascolto prima di tagliare lì."
+    return out

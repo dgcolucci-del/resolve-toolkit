@@ -364,18 +364,52 @@ def timeline_alternative(riprese: list[dict], nome_timeline: str) -> dict:
 
 
 @comando
+def tempi_parole_allineati(file_json: str, file_audio: str = "", fps: float = 25.0, confronta_con: str = "") -> dict:
+    """Tempi parola per parola da WhisperX (cloud/allinea_parole.py, allineamento forzato fatto nel cloud sul
+    testo già trascritto). Stesso formato di trascrivi, più i frame. file_audio: chiude l'ultima parola sulla
+    voce vera. confronta_con: .trascrizione.json di whisper/Toolkit, elenca le parole che differiscono di oltre
+    2 frame. Da usare per tagli e sottotitoli quando i tempi devono essere precisi."""
+    return montaggio.tempi_parole_allineati(file_json, file_audio, fps, confronta_con)
+
+
+@comando
+def istruzioni_cloud() -> dict:
+    """Cosa deve fare Claude nel suo cloud per WhisperX e Beat This! (il Mac Intel non può installare torch).
+    Il cloud si azzera a ogni chat: installazione da rifare (pochi minuti)."""
+    return {
+        "perche": "torch, WhisperX e onnxruntime non si installano sul Mac Intel con Python 3.14: girano nel cloud.",
+        "installazione": "bash cloud/installa.sh  (dal repository dgcolucci-del/resolve-toolkit)",
+        "battute": ["device_stage_files del brano", "python cloud/battute.py BRANO.wav --bpm-artlist N -o battute.json",
+                    "device_commit_files del json in <reel>/_claude/", "analizza_brano(file, bpm_artlist, battiti_json)"],
+        "parole": ["trascrivi (sul Mac) o trascrizione di Resolve, testo riletto da Diego",
+                   "device_stage_files di WAV e .trascrizione.json",
+                   "python cloud/allinea_parole.py CLIP.wav --json CLIP.trascrizione.json -o CLIP.allineamento.json",
+                   "device_commit_files in <reel>/_claude/trascrizioni/", "tempi_parole_allineati(json, file_audio)"],
+        "note": ["Modello italiano: jonatasgrosman/wav2vec2-large-xlsr-53-italian (HuggingFace); quello predefinito "
+                 "di WhisperX è su download.pytorch.org, bloccato dal cloud.",
+                 "Beat This!: export ONNX musetric/beat-this-onnx a revisione fissata, verificato identico al "
+                 "modello PyTorch originale (100% dei battiti entro 20 ms su 4 basi Artlist, 30 nov 2026)."],
+    }
+
+
+@comando
 def trascrivi(file_audio: str, lingua: str = "it") -> dict:
     """whisper.cpp large-v3 sul Mac IN BACKGROUND e IN CODA (una alla volta): la prima chiamata mette in coda
     ("in_corso" o "in_coda" con la posizione), richiamala con lo stesso file finché dà il testo. Si possono
     mettere in coda più clip una dopo l'altra. Tempi agganciati all'audio vero (attacco della prima frase,
-    attacchi dopo le pause, stacchi). Risultato in <reel>/_claude/trascrizioni. Da far rileggere a Diego."""
+    attacchi dopo le pause, stacchi). Risultato in <reel>/_claude/trascrizioni. Da far rileggere a Diego.
+    Usa la GPU (whisper.cpp con Metal in ~/whisper.cpp, dal 30 nov 2026) se c'è; se il testo esce sospetto
+    lo rifà da solo su CPU. Per tempi precisi al frame: tempi_parole_allineati."""
     return montaggio.trascrivi(file_audio, lingua)
 
 
 @comando
-def analizza_brano(file: str, bpm_artlist: float = 0) -> dict:
-    """BPM (confrontato con Artlist), battiti, primo battito della battuta, frasi da 8, vero inizio e vera fine."""
-    return musica.analizza_brano(file, bpm_artlist or None)
+def analizza_brano(file: str, bpm_artlist: float = 0, battiti_json: str = "") -> dict:
+    """BPM (confrontato con Artlist), battiti, primo battito della battuta, frasi da 8, vero inizio e vera fine.
+    battiti_json: risultato di cloud/battute.py (Beat This!) sullo stesso brano, fatto nel cloud (vedi
+    istruzioni_cloud): secondo parere sul BPM, primo battito della battuta, e avviso se le due griglie sono
+    sfasate (esito "griglie_da_verificare_all_ascolto": far scegliere a Diego all'ascolto prima di tagliare)."""
+    return musica.analizza_brano(file, bpm_artlist or None, battiti_json)
 
 
 @comando

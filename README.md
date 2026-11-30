@@ -27,6 +27,21 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 | Export | `render_sicuro` (solo con le parole di Diego; di default nella radice del reel; formato/codec/profilo/tag colore, es. MP4 H.265 Main10 2160x3840), `stato_render` |
 | Lavoro | `elenca_file_creati`, `pulisci_progetto`, `sposta_nel_cestino`, `elimina_timeline_copie`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
 
+## Novità 0.2.11 (30 nov 2026, WhisperX e Beat This! da GitHub)
+
+- Nuova cartella `cloud/` con due script che girano nel cloud di Claude, perché sul Mac Intel con Python 3.14 torch non si installa. Si installano con `bash cloud/installa.sh`, e `istruzioni_cloud` riporta la procedura. Le prove sono in `cloud/README.md`.
+- `cloud/battute.py` calcola battiti e primo battito di ogni battuta con Beat This! (CPJKU, ISMIR 2024, MIT), in versione ONNX senza torch. È verificato identico al modello originale.
+- `cloud/allinea_parole.py` calcola i tempi di ogni parola con WhisperX (allineamento forzato wav2vec2, modello italiano da HuggingFace), partendo dal testo già trascritto.
+- `analizza_brano` ha il nuovo parametro `battiti_json`:
+  - dà un secondo parere sul BPM, calcolato sulle battute regolari di Beat This!. Sulle 4 basi Artlist di prova i due metodi concordano entro 0,2 BPM;
+  - sceglie il primo battito della battuta con i voti di Beat This!;
+  - se le due griglie sono sfasate risponde `griglie_da_verificare_all_ascolto` e allega i battiti di Beat This!: prima di tagliare si ascolta e sceglie Diego. Su una base di prova con l'hi-hat in levare la griglia del Toolkit si era agganciata ai levari.
+- Nuovo `tempi_parole_allineati`:
+  - legge l'allineamento di WhisperX, con i tempi anche in frame;
+  - chiude l'ultima parola sulla voce vera;
+  - con `confronta_con` elenca le parole che differiscono di oltre 2 frame dalla trascrizione di whisper. Su C6995 di Piero Angela whisper metteva "Oggi" a 0,00 s, WhisperX a 1,20 s, con la voce vera da 1,17 s.
+- `trascrivi` usa la GPU quando trova `~/whisper.cpp`, il whisper.cpp con Metal compilato il 30 nov 2026, che ha trascritto giusto il campione sulla Radeon Pro 580X. Se il testo esce sospetto, la trascrizione si rifà da sola su CPU.
+
 ## Novità 0.2.10 (30 nov 2026, errori trovati sul REEL 019 Prato Pescheria Immacolata)
 
 - `trascrivi`:
