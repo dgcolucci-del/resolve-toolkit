@@ -265,20 +265,26 @@ def timeline_alternative(riprese: list[dict], nome_timeline: str, pausa_s: float
     return {"esito": "ok", "timeline": nome_timeline, "riprese": fatte, "nota": "Far scegliere a Diego."}
 
 
-def correggi_attacchi(parole: list[dict], file_audio: str, pausa_min_s: float = 0.2) -> int:
+def _db_10ms(file_audio: str):
+    """Livello ogni 10 ms. None se l'audio non si legge (si tengono i tempi di whisper)."""
+    try:
+        db, _ = inviluppo_db(file_audio)
+        return db if len(db) >= 2 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def correggi_attacchi(parole: list[dict], file_audio: str, pausa_min_s: float = 0.2, db=None) -> int:
     """whisper mette in ritardo (fino a 0,3 s) la prima parola dopo una pausa (22 nov 2026, Esosomi).
     Dopo ogni pausa si cerca l'attacco vero sull'audio: primo punto dopo il minimo della pausa in cui il
-    livello sale di 12 dB. Si sposta solo in anticipo e al massimo di 0,4 s. Restituisce quante parole."""
-    try:
-        import numpy as np
-        x = audio.leggi_pcm(file_audio, sr=16000)
-    except Exception:  # noqa: BLE001 - senza audio leggibile si lasciano i tempi di whisper
+    livello sale di 12 dB. Si sposta solo in anticipo e al massimo di 0,4 s. Restituisce quante parole.
+    29 nov 2026 (REEL 019): leggi_pcm restituisce (campioni, sr) e qui si usava la tupla come campioni:
+    la correzione non è MAI scattata ("attacchi_corretti_sull_audio: 0" su ogni clip). Ora inviluppo_db."""
+    import numpy as np
+    db = _db_10ms(file_audio) if db is None else db
+    if db is None:
         return 0
-    hop = 160
-    n = len(x) // hop
-    if n < 2:
-        return 0
-    db = 20 * np.log10(np.sqrt(np.mean(np.asarray(x[: n * hop]).reshape(n, hop) ** 2, axis=1)) + 1e-6)
+    n = len(db)
     corrette = 0
     for k in range(1, len(parole)):
         prima, w = parole[k - 1], parole[k]
@@ -298,6 +304,68 @@ def correggi_attacchi(parole: list[dict], file_audio: str, pausa_min_s: float = 
                     corrette += 1
                 break
     return corrette
+
+
+def attacco_voce_s(db, da_s: float = 0.0, sopra_fondo_db: float = 15.0, tenuta_s: float = 0.05) -> float | None:
+    """Primo istante dopo da_s in cui la voce supera il fondo stanza di 15 dB per almeno 50 ms."""
+    import numpy as np
+    fondo = float(np.percentile(db, 10))
+    tenuta = max(1, int(tenuta_s * 100))
+    for i in range(int(da_s * 100), len(db) - tenuta):
+        if (db[i:i + tenuta] > fondo + sopra_fondo_db).all():
+            return round(i / 100, 2)
+    return None
+
+
+def fine_voce_s(db, sopra_fondo_db: float = 15.0) -> float | None:
+    import numpy as np
+    fondo = float(np.percentile(db, 10))
+    sopra = np.where(db > fondo + sopra_fondo_db)[0]
+    return round((sopra[-1] + 1) / 100, 2) if len(sopra) else None
+
+
+def chiudi_ultima_parola(parole: list[dict], db) -> int:
+    """whisper allunga l'ultima parola fino alla fine del file (C7602: "dell'anno" fino a 5,76 s, voce finita a
+    4,5 s): la fine si riporta a 0,1 s dopo l'ultima voce vera."""
+    if not parole or db is None:
+        return 0
+    fine = fine_voce_s(db)
+    w = parole[-1]
+    if fine is None or w["fine_s"] <= fine + 0.1 or fine + 0.1 <= w["inizio_s"] + 0.1:
+        return 0
+    w["fine_whisper_s"] = w["fine_s"]
+    w["fine_s"] = round(fine + 0.1, 2)
+    return 1
+
+
+def allinea_inizio_frase(parole: list[dict], file_audio: str = "", pausa_min_s: float = 0.2, db=None) -> int:
+    """29 nov 2026 (REEL 019, C7614 e C7602): whisper mette la prima parola del file a 0,0 s anche se la voce
+    parte a 0,6 s, e schiaccia la prima frase nel silenzio iniziale: i sottotitoli uscivano fino a mezzo
+    secondo prima della voce. La prima frase (fino alla prima pausa) si riporta sull'attacco vero, in
+    proporzione: le parole restano in ordine e la fine della frase resta dove l'ha messa whisper.
+    Restituisce quante parole sono state spostate."""
+    if not parole:
+        return 0
+    db = _db_10ms(file_audio) if db is None else db
+    if db is None:
+        return 0
+    attacco = attacco_voce_s(db)
+    if attacco is None:
+        return 0
+    fine_frase = len(parole) - 1
+    for k in range(1, len(parole)):
+        if parole[k]["inizio_s"] - parole[k - 1]["fine_s"] >= pausa_min_s:
+            fine_frase = k - 1
+            break
+    a0, z = parole[0]["inizio_s"], parole[fine_frase]["fine_s"]
+    if attacco - a0 <= 0.08 or attacco >= z - 0.05 * (fine_frase + 1):
+        return 0  # whisper è già sull'attacco, oppure la frase finirebbe troppo stretta: non si tocca
+    scala = (z - attacco) / max(1e-6, z - a0)
+    for w in parole[:fine_frase + 1]:
+        w.setdefault("inizio_whisper_s", w["inizio_s"])
+        w["inizio_s"] = round(attacco + (w["inizio_s"] - a0) * scala, 3)
+        w["fine_s"] = round(attacco + (w["fine_s"] - a0) * scala, 3)
+    return fine_frase + 1
 
 
 def ridistribuisci_schiacciate(parole: list[dict], durata_min_s: float = 0.01) -> int:
@@ -337,6 +405,38 @@ def ridistribuisci_schiacciate(parole: list[dict], durata_min_s: float = 0.01) -
     return spostate
 
 
+def aggancia_alle_pause(parole: list[dict], file_audio: str = "", finestra_s: float = 0.1,
+                        stacco_db: float = 6.0, db=None) -> int:
+    """Dentro il parlato continuo whisper sbaglia gli stacchi di ±0,1-0,2 s (29 nov 2026, REEL 019): ogni inizio
+    parola si aggancia al punto più basso dell'audio entro ±0,1 s, se lì c'è davvero uno stacco (almeno 6 dB
+    sotto il massimo della finestra). Le parole restano in ordine e lunghe almeno 40 ms."""
+    import numpy as np
+    db = _db_10ms(file_audio) if db is None else db
+    if db is None or len(parole) < 2:
+        return 0
+    f = int(finestra_s * 100)
+    agganciate = 0
+    for k in range(1, len(parole)):
+        prima, w = parole[k - 1], parole[k]
+        c = int(round(w["inizio_s"] * 100))
+        a, b = max(0, c - f), min(len(db), c + f + 1)
+        if b - a < 3:
+            continue
+        seg = db[a:b]
+        m = int(np.argmin(seg))
+        nuovo = (a + m) / 100
+        if seg.max() - seg[m] < stacco_db or abs(nuovo - w["inizio_s"]) < 0.02:
+            continue
+        if nuovo - prima["inizio_s"] < 0.04 or w["fine_s"] - nuovo < 0.04:
+            continue
+        w.setdefault("inizio_whisper_s", w["inizio_s"])
+        w["inizio_s"] = round(nuovo, 2)
+        if prima["fine_s"] > nuovo or nuovo - prima["fine_s"] < 0.05:
+            prima["fine_s"] = round(nuovo, 2)
+        agganciate += 1
+    return agganciate
+
+
 def _leggi_trascrizione(base, file_audio: str = ""):
     with open(base + ".json") as f:
         dati = json.load(f)
@@ -345,8 +445,12 @@ def _leggi_trascrizione(base, file_audio: str = ""):
         testo = s.get("text", "").strip()
         if testo:
             parole.append({"testo": testo, "inizio_s": s["offsets"]["from"] / 1000, "fine_s": s["offsets"]["to"] / 1000})
-    corrette = correggi_attacchi(parole, file_audio) if file_audio else 0
+    db = _db_10ms(file_audio) if file_audio else None
     schiacciate = ridistribuisci_schiacciate(parole)
+    inizio = allinea_inizio_frase(parole, db=db) if db is not None else 0
+    corrette = correggi_attacchi(parole, file_audio, db=db) if db is not None else 0
+    agganciate = aggancia_alle_pause(parole, db=db) if db is not None else 0
+    chiusa = chiudi_ultima_parola(parole, db)
     esito, motivo = "ok", ""
     testi = [p["testo"].lower().strip(".,!?;:") for p in parole]
     if not testi:
@@ -357,61 +461,158 @@ def _leggi_trascrizione(base, file_audio: str = ""):
         if lettere < 0.8 or (len(testi) > 20 and diverse < 0.3):
             esito, motivo = "sospetto", f"parole con lettere {lettere:.0%}, parole diverse {diverse:.0%}"
     return {"esito": esito, "motivo": motivo, "parole": parole, "testo": " ".join(p["testo"] for p in parole),
-            "json": base + ".json", "attacchi_corretti_sull_audio": corrette,
+            "json": base + ".json",
+            "audio_letto": db is not None,
+            "prima_frase_sull_attacco_vero": inizio,
+            "attacchi_corretti_sull_audio": corrette,
+            "stacchi_agganciati_alle_pause": agganciate,
             "parole_schiacciate_ridistribuite": schiacciate,
-            "nota": "Attacchi dopo le pause corretti sull'audio vero; dentro il parlato continuo restano i tempi di "
-                    "whisper (±0,1 s). Il testo va fatto rileggere a Diego."}
+            "ultima_parola_chiusa_sulla_voce": bool(chiusa),
+            "nota": "Tempi agganciati all'audio vero (attacco della prima frase, attacchi dopo le pause, stacchi "
+                    "dentro il parlato): restano possibili errori di qualche centesimo. Il testo va fatto "
+                    "rileggere a Diego."}
 
 
-def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
-    """whisper.cpp sul Mac, IN BACKGROUND (20 nov 2026: in sincrono superava il limite di 80 s del ponte).
-    Prima chiamata: avvia e risponde "in_corso". Richiamala con lo stesso file: risponde col testo quando ha finito.
-    Accetta wav, mov, mp4: l'audio viene estratto a 16 kHz mono. Il risultato resta in <file>.trascrizione.json."""
-    if not os.path.exists(file_audio):
-        raise ErroreToolkit(f"Non trovo {file_audio}.")
-    base = os.path.splitext(file_audio)[0] + ".trascrizione"
-    stato = base + ".stato"
-    if os.path.exists(base + ".json") and os.path.getmtime(base + ".json") >= os.path.getmtime(file_audio):
-        return _leggi_trascrizione(base, file_audio)
-    if os.path.exists(stato):
-        with open(stato) as f:
-            info = json.load(f)
-        pid = info.get("pid")
-        vivo = False
-        if pid:
-            try:
-                os.kill(pid, 0)
-                vivo = True
-            except OSError:
-                vivo = False
-        if vivo:
-            trascorsi = round(time.time() - info.get("avvio", time.time()))
-            return {"esito": "in_corso", "trascorsi_s": trascorsi,
-                    "stima_totale_s": info.get("stima_s"),
-                    "prossimo_passo": "richiama trascrivi con lo stesso file tra 30-60 s"}
-        log = info.get("log", "")
-        coda = open(log).read()[-500:] if log and os.path.exists(log) else ""
-        os.remove(stato)
-        raise ErroreToolkit(f"whisper si è fermato senza risultato. Ultime righe: {coda}")
+def cartella_trascrizioni(file_audio: str) -> str:
+    """29 nov 2026 (REEL 019): i .trascrizione.json/.stato finivano accanto al girato (video/, anche REEL 014)
+    e la pulizia di _claude non li trovava. Ora in <reel>/_claude/trascrizioni (reel = cartella sopra video/)."""
+    from .operazioni import CARTELLE_MEDIA
+    cartella = os.path.dirname(os.path.abspath(file_audio))
+    if os.path.basename(cartella).lower() in CARTELLE_MEDIA:
+        cartella = os.path.dirname(cartella)
+    elif os.path.basename(cartella) == "_claude":
+        cartella = os.path.dirname(cartella)
+    return os.path.join(cartella, "_claude", "trascrizioni")
 
+
+def _base_trascrizione(file_audio: str) -> str:
+    nome = os.path.splitext(os.path.basename(file_audio))[0]
+    return os.path.join(cartella_trascrizioni(file_audio), nome + ".trascrizione")
+
+
+def _file_coda() -> str:
+    from .lavoro import CARTELLA
+    return os.path.join(CARTELLA, "trascrizioni_coda.json")
+
+
+def _leggi_coda() -> list[dict]:
+    try:
+        with open(_file_coda()) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def _scrivi_coda(coda: list[dict]) -> None:
+    os.makedirs(os.path.dirname(_file_coda()), exist_ok=True)
+    with open(_file_coda(), "w") as f:
+        json.dump(coda, f)
+
+
+def _vivo(pid) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _in_esecuzione(coda: list[dict]) -> dict | None:
+    for v in coda:
+        if v.get("pid") and _vivo(v["pid"]):
+            return v
+    return None
+
+
+def _avvia_whisper(voce: dict, lingua: str, modello: str) -> dict:
     cli = os.path.join(VENDOR, "whisper.cpp/build/bin/whisper-cli")
     modello = modello or os.path.join(VENDOR, "whisper.cpp/models/ggml-large-v3.bin")
     for p_ in (cli, modello):
         if not os.path.exists(p_):
             raise ErroreToolkit(f"Non trovo {p_}.")
+    os.makedirs(os.path.dirname(voce["base"]), exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="trascrizione_")
     wav = os.path.join(tmp, "audio16k.wav")
-    subprocess.run([audio._ffmpeg(), "-y", "-v", "error", "-i", file_audio, "-vn", "-ac", "1", "-ar", "16000", wav],
+    subprocess.run([audio._ffmpeg(), "-y", "-v", "error", "-i", voce["file"], "-vn", "-ac", "1", "-ar", "16000", wav],
                    check=True, timeout=60)
     durata = os.path.getsize(wav) / 32000  # 16 kHz mono 16 bit
     log = os.path.join(tmp, "whisper.log")
     with open(log, "w") as lf:
         # -ng: sull'iMac (Radeon Pro 580X) whisper con Metal dava testo spazzatura (SIMEL 005, 21 nov 2026);
         # su CPU è più lento ma corretto. NON CONFERMATO finché non si riprova sull'iMac.
-        proc = subprocess.Popen([cli, "-m", modello, "-f", wav, "-l", lingua, "-ml", "1", "-sow", "-ng",
-                                 "-ojf", "-of", base],
+        proc = subprocess.Popen([cli, "-m", modello, "-f", wav, "-l", voce.get("lingua", lingua), "-ml", "1",
+                                 "-sow", "-ng", "-ojf", "-of", voce["base"]],
                                 stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
-    with open(stato, "w") as f:
-        json.dump({"pid": proc.pid, "avvio": time.time(), "log": log, "stima_s": round(durata * 6)}, f)
-    return {"esito": "in_corso", "durata_audio_s": round(durata, 1), "stima_totale_s": round(durata * 6),
-            "prossimo_passo": "richiama trascrivi con lo stesso file tra 30-60 s"}
+    voce.update({"pid": proc.pid, "avvio": time.time(), "log": log, "stima_s": round(durata * 6),
+                 "durata_audio_s": round(durata, 1)})
+    return voce
+
+
+def _avanza_coda(lingua: str = "it", modello: str = "") -> list[dict]:
+    """Toglie dalla coda le trascrizioni finite o morte e, se nessuna gira, avvia la prossima.
+    29 nov 2026 (REEL 019): 7 trascrizioni lanciate insieme giravano tutte insieme su CPU; una stimata 23 s
+    ci ha messo più di 4 minuti senza dire che era in coda. Ora ne gira UNA alla volta."""
+    coda = _leggi_coda()
+    tenute = []
+    for v in coda:
+        finita = os.path.exists(v["base"] + ".json") and (not v.get("pid") or not _vivo(v["pid"]))
+        if finita:
+            continue
+        if v.get("pid") and not _vivo(v["pid"]):
+            v["errore"] = True
+        tenute.append(v)
+    coda = tenute
+    if not _in_esecuzione(coda):
+        for v in coda:
+            if not v.get("pid") and not v.get("errore"):
+                _avvia_whisper(v, lingua, modello)
+                break
+    _scrivi_coda(coda)
+    return coda
+
+
+def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
+    """whisper.cpp sul Mac, IN BACKGROUND e IN CODA (una trascrizione alla volta).
+    Prima chiamata: mette in coda e risponde "in_corso" o "in_coda" con la posizione. Richiamala con lo stesso
+    file: risponde col testo quando ha finito. Accetta wav, mov, mp4. Il risultato va in
+    <reel>/_claude/trascrizioni/<nome>.trascrizione.json (mai accanto al girato)."""
+    if not os.path.exists(file_audio):
+        raise ErroreToolkit(f"Non trovo {file_audio}.")
+    base = _base_trascrizione(file_audio)
+    vecchia = os.path.splitext(file_audio)[0] + ".trascrizione"  # 0.2.9 e prima: accanto al girato
+    for b in (base, vecchia):
+        if os.path.exists(b + ".json") and os.path.getmtime(b + ".json") >= os.path.getmtime(file_audio):
+            coda = _leggi_coda()
+            v = next((x for x in coda if x["base"] == b), None)
+            if not v or not v.get("pid") or not _vivo(v["pid"]):
+                _avanza_coda(lingua, modello)
+                return _leggi_trascrizione(b, file_audio)
+    coda = _leggi_coda()
+    v = next((x for x in coda if x["base"] == base), None)
+    if v and v.get("errore"):
+        log = v.get("log", "")
+        ultime = open(log).read()[-500:] if log and os.path.exists(log) else ""
+        _scrivi_coda([x for x in coda if x["base"] != base])
+        raise ErroreToolkit(f"whisper si è fermato senza risultato. Ultime righe: {ultime}")
+    if not v:
+        coda.append({"file": os.path.abspath(file_audio), "base": base, "lingua": lingua, "messa_in_coda": time.time()})
+        _scrivi_coda(coda)
+    coda = _avanza_coda(lingua, modello)
+    v = next((x for x in coda if x["base"] == base), None)
+    if v is None and os.path.exists(base + ".json"):
+        return _leggi_trascrizione(base, file_audio)
+    if v and v.get("errore"):
+        return trascrivi(file_audio, lingua, modello)
+    if v and v.get("pid"):
+        return {"esito": "in_corso", "trascorsi_s": round(time.time() - v["avvio"]),
+                "durata_audio_s": v.get("durata_audio_s"), "stima_totale_s": v.get("stima_s"),
+                "in_coda_dopo": sum(1 for x in coda if not x.get("pid")),
+                "prossimo_passo": "richiama trascrivi con lo stesso file tra 30-60 s"}
+    attesa = [x for x in coda if not x.get("pid")]
+    pos = next((i for i, x in enumerate(attesa, start=1) if x["base"] == base), len(attesa))
+    corrente = _in_esecuzione(coda)
+    return {"esito": "in_coda", "posizione": pos,
+            "in_corso_ora": os.path.basename(corrente["file"]) if corrente else None,
+            "prossimo_passo": "le trascrizioni girano una alla volta: richiama trascrivi con lo stesso file tra 30-60 s"}

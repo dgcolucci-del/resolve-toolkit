@@ -103,7 +103,7 @@ def test_piano_sottotitoli_stile_obbligatorio_e_lato(ambiente):
     out = grafiche.piano_sottotitoli(parole, {"font": "X", "interlinea": 0.85}, zone, 80)
     righe = out["righe"]
     assert righe[0]["testo"] == "Ciao a tutti." and righe[0]["allineamento"] == "centro"
-    assert righe[1]["allineamento"] == "sinistra"  # logo a destra nella fascia durante la clip 2
+    assert righe[1]["allineamento"] == "centro"  # 0.2.10: sempre centrati, mai di lato (29 nov 2026)
     assert len({r["y_centro_px"] for r in righe}) == 1  # tutti alla stessa altezza
 
 
@@ -449,7 +449,11 @@ def test_attacchi_corretti_dopo_le_pause(monkeypatch):
     x[int(0.2 * sr):int(1.0 * sr)] = 0.3 * np.sin(np.arange(int(0.8 * sr)) * 0.2)   # prima parola
     x[int(1.6 * sr):int(2.5 * sr)] = 0.3 * np.sin(np.arange(int(0.9 * sr)) * 0.2)   # attacco vero a 1,6 s
     x += 0.0005 * np.random.default_rng(0).standard_normal(len(x)).astype(np.float32)
-    monkeypatch.setattr(montaggio.audio, "leggi_pcm", lambda path, sr=16000: x)
+    # 0.2.10: il finto deve restituire ciò che restituisce il vero (prima leggi_pcm finto dava l'array e il
+    # vero la tupla (campioni, sr): il test passava e sul Mac la correzione non scattava mai)
+    n = len(x) // 160
+    db = 20 * np.log10(np.sqrt((x[:n * 160].astype(np.float64).reshape(n, 160) ** 2).mean(axis=1)) + 1e-9)
+    monkeypatch.setattr(montaggio, "inviluppo_db", lambda path: (db, len(x) / sr))
     parole = [{"testo": "uno", "inizio_s": 0.2, "fine_s": 1.0}, {"testo": "due", "inizio_s": 1.9, "fine_s": 2.5}]
     assert montaggio.correggi_attacchi(parole, "finto.wav") == 1
     assert abs(parole[1]["inizio_s"] - 1.58) <= 0.03 and parole[1]["inizio_whisper_s"] == 1.9
