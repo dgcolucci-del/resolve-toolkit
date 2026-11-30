@@ -13,8 +13,8 @@ try:  # mcp 2.x
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server
 
-from . import (audio, avvio, color, config, effetti, grafiche, lavoro, montaggio, musica, operazioni,
-               overlay, registro, regole, stato)
+from . import (audio, avvio, color, config, effetti, grafiche, lavoro, misure_audio, montaggio, musica,
+               operazioni, overlay, registro, regole, stato)
 from .connessione import ErroreToolkit
 
 ISTRUZIONI = (
@@ -48,10 +48,12 @@ def comando(fn):
 
 
 @comando
-def stato_timeline(nome_timeline: str = "") -> dict:
+def stato_timeline(nome_timeline: str = "", compatto: bool = False) -> dict:
     """Legge tutte le tracce (video, audio, sottotitoli) e restituisce clip, offset e IMPRONTA.
-    Da chiamare prima di ogni modifica: l'impronta serve agli altri comandi."""
-    return {"esito": "ok", **stato.fotografia(nome_timeline or None)}
+    Da chiamare prima di ogni modifica: l'impronta serve agli altri comandi.
+    compatto=True: clip video complete, tracce audio riassunte (numero clip, inizio, fine). Stessa impronta."""
+    foto = stato.fotografia(nome_timeline or None)
+    return {"esito": "ok", **(stato.compatta(foto) if compatto else foto)}
 
 
 @comando
@@ -227,17 +229,32 @@ def colori_overlay(file_overlay: str, file_render: str, secondi: list[float], in
 
 
 @comando
-def mappa_zone(nome_timeline: str = "", campioni_per_clip: int = 3, traccia: int = 1, da_clip: int = 1) -> dict:
+def mappa_zone(nome_timeline: str = "", campioni_per_clip: int = 3, traccia: int = 1, da_clip: int = 1,
+               frame: list[int] | None = None, nascondi_tracce_sopra: bool = True,
+               testi_da_ignorare: list[str] | None = None) -> dict:
     """Visi e scritte su frame reali della timeline (zoom compresi), fasce libere nella safe zone, anteprime da guardare.
+    frame: fotogrammi in più (relativi), es. frame_righe_sottotitoli(righe): inizio, metà e fine di OGNI riga.
+    Le tracce video sopra quella analizzata si spengono durante l'analisi e si riaccendono (i nostri sottotitoli
+    non contano come scritte); testi_da_ignorare: righe già in timeline.
     Risponde entro ~50 s: se è "parziale", richiamare con da_clip=continua_da (le clip fatte non si rifanno)."""
-    return grafiche.mappa_zone(nome_timeline or None, campioni_per_clip, traccia, da_clip)
+    return grafiche.mappa_zone(nome_timeline or None, campioni_per_clip, traccia, da_clip, frame,
+                               nascondi_tracce_sopra, testi_da_ignorare)
+
+
+@comando
+def frame_righe_sottotitoli(righe: list[dict], fps: float = 25.0) -> dict:
+    """Fotogrammi (relativi) di inizio, metà e fine di ogni riga [{"inizio_s","fine_s"}], da passare a mappa_zone."""
+    return {"esito": "ok", "frame": grafiche.frame_delle_righe(righe, fps)}
 
 
 @comando
 def piano_sottotitoli(parole: list[dict], stile: dict, zone: dict, altezza_testo_px: float,
-                      max_caratteri: int = 22) -> dict:
-    """Righe, tempi e posizione dei sottotitoli (stessa altezza, di lato se c'è un viso/logo). stile obbligatorio."""
-    return grafiche.piano_sottotitoli(parole, stile, zone, altezza_testo_px, max_caratteri)
+                      max_caratteri: int = 22, y_centro_px: float = 0) -> dict:
+    """Righe, tempi e posizione dei sottotitoli: stessa altezza e SEMPRE centrati (29 nov 2026). Se un viso o un
+    logo entra nella fascia la riga si accorcia, mai spostata di lato. stile obbligatorio (facoltativo
+    "larghezza_carattere" in frazioni dell'altezza). y_centro_px: altezza scelta con Diego (0 = sopra la safe zone)."""
+    return grafiche.piano_sottotitoli(parole, stile, zone, altezza_testo_px, max_caratteri,
+                                      y_centro_px=y_centro_px or None)
 
 
 @comando
@@ -299,7 +316,8 @@ def smart_reframe(impronta: str, indici: list[int], traccia: int = 1, nome_timel
 def render_di_prova(mark_in: int, mark_out: int, solo_audio: bool = False, nome_timeline: str = "",
                     cartella: str = "") -> dict:
     """Render di CONTROLLO di un tratto (frame relativi) in <progetto>/_claude, dove si può aprire e misurare.
-    Non è una consegna. solo_audio=True fa un video leggero 540x960 con audio PCM (non spegne mai Export Video)."""
+    Non è una consegna. solo_audio=True fa un video leggero 540x960 con audio PCM (non spegne mai Export Video).
+    Per misurare SOLO l'audio è più veloce misura_tracce_audio (copie con il video spento)."""
     return operazioni.render_di_prova(mark_in, mark_out, solo_audio, nome_timeline or None, cartella)
 
 
@@ -347,8 +365,10 @@ def timeline_alternative(riprese: list[dict], nome_timeline: str) -> dict:
 
 @comando
 def trascrivi(file_audio: str, lingua: str = "it") -> dict:
-    """whisper.cpp large-v3 sul Mac IN BACKGROUND: la prima chiamata avvia ("in_corso"), richiamala con lo
-    stesso file finché dà il testo. Accetta anche mov/mp4. Da far rileggere a Diego."""
+    """whisper.cpp large-v3 sul Mac IN BACKGROUND e IN CODA (una alla volta): la prima chiamata mette in coda
+    ("in_corso" o "in_coda" con la posizione), richiamala con lo stesso file finché dà il testo. Si possono
+    mettere in coda più clip una dopo l'altra. Tempi agganciati all'audio vero (attacco della prima frase,
+    attacchi dopo le pause, stacchi). Risultato in <reel>/_claude/trascrizioni. Da far rileggere a Diego."""
     return montaggio.trascrivi(file_audio, lingua)
 
 
@@ -386,14 +406,38 @@ def livelli_nei_punti(file: str, tempi_s: list[float], finestra_s: float = 0.2, 
 @comando
 def registra_misure_audio(voce_lufs: float, voce_pulita: bool, fonte: str, musica_lufs: float = 0,
                           sfx_lufs: float = 0) -> dict:
-    """Numeri letti sul Loudness Meter Fairlight (Absolute Scale) traccia per traccia in solo."""
+    """Numeri letti sul Loudness Meter Fairlight (Absolute Scale) traccia per traccia in solo.
+    Più semplice: misura_tracce_audio misura e registra da sé."""
     return lavoro.registra_misure_audio(voce_lufs, musica_lufs or None, sfx_lufs or None, fonte, voce_pulita)
 
 
 @comando
 def chiudi_audio(file_mix: str) -> dict:
-    """Cancello audio: misure Fairlight registrate, voce pulita, mix −14 LUFS / −1 dBTP misurato sul file."""
+    """Cancello audio: misure traccia registrate, voce pulita, mix −14 LUFS / −1 dBTP misurato sul file.
+    Se il mix è fuori obiettivo indica Input Gain e Ceiling del Limiter sul Bus 1."""
     return lavoro.chiudi_audio(audio.misura_loudness(file_mix))
+
+
+@comando
+def misura_tracce_audio(gruppi: dict, nome_timeline: str = "", includi_mix: bool = True) -> dict:
+    """Misura voce, musica e SFX senza Fairlight: gruppi = {"voce": [1], "musica": [2], "sfx": [3, 4]}.
+    Render leggeri su COPIE temporanee (video spento, solo le clip del gruppo), la timeline di Diego non si
+    tocca. Risponde subito con id_lotto: poi stato_misure_tracce. gruppi vuoto + includi_mix = solo il mix."""
+    return misure_audio.misura_tracce_audio(gruppi, nome_timeline or None, includi_mix)
+
+
+@comando
+def stato_misure_tracce(id_lotto: str) -> dict:
+    """Fine delle misure: LUFS/true peak per gruppo (ffmpeg), registrazione nel cancello audio, copie cancellate,
+    suggerimento per il Limiter del Bus 1 dal mix."""
+    return misure_audio.stato_misure_tracce(id_lotto)
+
+
+@comando
+def suggerisci_limiter(lufs_integrati: float, true_peak_dbtp: float) -> dict:
+    """Dal mix misurato: Input Gain e Ceiling del Limiter Fairlight sul Bus 1 per −14 LUFS / −1 dBTP."""
+    return {"esito": "ok", **misure_audio.suggerisci_limiter(
+        {"lufs_integrati": lufs_integrati, "true_peak_dbtp": true_peak_dbtp})}
 
 
 # ================================================================ file, passaggi, stili
@@ -407,8 +451,16 @@ def elenca_file_creati(tutti: bool = False) -> dict:
 
 @comando
 def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
-    """Sposta nel Cestino (recuperabile) solo file creati dal toolkit e solo col via di Diego."""
+    """Sposta nel Cestino (recuperabile) solo col via di Diego: file creati dal toolkit oppure file di lavoro del
+    reel che nessuna timeline usa (voce non_usati_nel_reel di elenca_file_creati)."""
     return lavoro.sposta_nel_cestino(file, conferma_diego)
+
+
+@comando
+def elimina_timeline_copie(nomi: list[str], conferma_diego: str) -> dict:
+    """Cancella SOLO timeline di copia (BACKUP nn, *_archived_vNN, _MISURA_AUDIO_), mai la corrente, col via
+    di Diego. Definitivo: in Resolve si annulla solo con cmd+Z subito dopo."""
+    return lavoro.elimina_timeline_copie(nomi, conferma_diego)
 
 
 @comando
@@ -441,7 +493,8 @@ def importa_asset(percorsi: list[str], cartella_media_pool: str = "") -> dict:
 
 @comando
 def salva_progetto(nome_deciso_da_diego: str) -> dict:
-    """Salva il progetto aperto solo se ha già il nome deciso da Diego."""
+    """Salva il progetto aperto solo se ha già il nome deciso da Diego. Scrive anche una voce automatica nel
+    passaggio (timeline, impronta, cancelli): leggi_passaggio non resta mai vuoto."""
     return lavoro.salva_progetto(nome_deciso_da_diego)
 
 

@@ -19,13 +19,29 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 | Avvio | `avvio_reel`, `sondaggio_api`, `regole_diego`, `elenca_timeline`, `stato_timeline` |
 | Montaggio | `inserisci_clip`, `sostituisci_clip`, `backup_timeline`, `analizza_parlato`, `proposta_tagli`, `monta_parlato`, `monta_sequenza`, `timeline_alternative`, `trascrivi`, `fotogrammi_ai_tagli` |
 | Color | `stato_color`, `uniformita_color`, `registra_controllo_scope`, `segna_modifica_color`, `color_completa`, `assegna_gruppo_colore` |
-| Grafiche | `mappa_zone`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font`, `codifica_overlay`, `stato_overlay` |
+| Grafiche | `mappa_zone`, `frame_righe_sottotitoli`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font`, `codifica_overlay`, `stato_overlay` |
 | Effetti | `applica_effetto` (punch_in, shake, flash, whip, blur, glow, speed_ramp), `transizione` (whip, flash, zoom, blur), `salva_fusion`, `clip_orizzontali`, `smart_reframe` |
 | Musica | `analizza_brano`, `verifica_taglio_musica`, `piano_base`, `piano_raffica` |
-| Audio | `isolamento_voce`, `misura_loudness`, `trova_silenzi`, `livelli_nei_punti`, `registra_misure_audio`, `chiudi_audio` |
+| Audio | `isolamento_voce`, `misura_loudness`, `trova_silenzi`, `livelli_nei_punti`, `misura_tracce_audio`, `stato_misure_tracce`, `suggerisci_limiter`, `registra_misure_audio`, `chiudi_audio` |
 | Verifica | `render_di_prova`, `verifica_render_prova`, `controllo_consegna` |
 | Export | `render_sicuro` (solo con le parole di Diego; di default nella radice del reel; formato/codec/profilo/tag colore, es. MP4 H.265 Main10 2160x3840), `stato_render` |
-| Lavoro | `elenca_file_creati`, `pulisci_progetto`, `sposta_nel_cestino`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+| Lavoro | `elenca_file_creati`, `pulisci_progetto`, `sposta_nel_cestino`, `elimina_timeline_copie`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+
+## Novità 0.2.10 (30 nov 2026, errori trovati sul REEL 019 Prato Pescheria Immacolata)
+
+- `trascrivi`:
+  - la correzione degli attacchi sull'audio non scattava mai (leggeva male il file audio: "attacchi_corretti_sull_audio: 0" su ogni clip). Ora funziona.
+  - la prima frase si riporta sull'attacco vero della voce (whisper metteva "Qui" a 0,0 s con la voce a 0,6 s), gli stacchi dentro il parlato si agganciano alle pause vere entro ±0,1 s e l'ultima parola si chiude dove finisce la voce.
+  - le trascrizioni girano in coda, una alla volta: lanciate insieme sul Mac rallentavano tutte (23 s diventati 4 minuti). La risposta dice "in_coda" e la posizione.
+  - i file `.trascrizione.json/.stato` vanno in `<reel>/_claude/trascrizioni`, mai più accanto al girato.
+- `mappa_zone`: nuovo `frame` per analizzare inizio, metà e fine di ogni riga di sottotitolo (`frame_righe_sottotitoli`), così un logo che si sposta nella fascia non sfugge. Le tracce video sopra quella analizzata si spengono durante l'analisi e si riaccendono, e `testi_da_ignorare` toglie le nostre righe dall'OCR.
+- `piano_sottotitoli`: sottotitoli SEMPRE centrati (regola del 29 nov 2026). Se un viso o un logo entra nella fascia la riga si accorcia, mai spostata di lato. Nuovo `y_centro_px` per l'altezza scelta con Diego.
+- Nuovi `misura_tracce_audio` e `stato_misure_tracce`: misurano voce, musica, SFX e mix su copie temporanee della timeline (video spento, solo le clip del gruppo), un render alla volta, registrano da sé le misure nel cancello audio e cancellano le copie. Non serve più leggere il Loudness Meter a mano.
+- Nuovo `suggerisci_limiter` (e dentro `chiudi_audio`): dal mix misurato dice Input Gain e Ceiling del Limiter Fairlight sul Bus 1 per −14 LUFS / −1 dBTP.
+- `elenca_file_creati`: nuova voce `non_usati_nel_reel` (overlay vecchi in GRAFICHE, trascrizioni accanto al girato, `SFX/CLAUDE mix` superati che nessuna timeline usa). `sposta_nel_cestino` accetta anche questi.
+- Nuovo `elimina_timeline_copie`: cancella solo BACKUP, `_archived_vNN` e copie di misura, mai la timeline corrente, col via di Diego.
+- `salva_progetto` scrive una voce automatica nel passaggio: `leggi_passaggio` non resta mai vuoto (e indica a parte l'ultimo scritto a mano).
+- `stato_timeline(compatto=True)`: clip video complete e tracce audio riassunte, stessa impronta.
 
 ## Novità 0.2.9 (29 nov 2026, errori trovati sul REEL 026 Nico Pierri Feste)
 

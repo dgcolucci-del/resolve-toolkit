@@ -54,7 +54,11 @@ def scrivi_passaggio(fase: str, fatto: list[str], verificato: list[str], non_ver
 
 def leggi_passaggio(nome_progetto: str | None = None) -> dict | None:
     storia = _json_leggi(_file_progetto("passaggi", nome_progetto), [])
-    return {"ultima": storia[-1], "totale_voci": len(storia)} if storia else None
+    if not storia:
+        return None
+    a_mano = [v for v in storia if not v.get("automatico")]
+    return {"ultima": storia[-1], "ultima_scritta_a_mano": a_mano[-1] if a_mano else None,
+            "totale_voci": len(storia)}
 
 
 # ---------------------------------------------------------------- file creati dal toolkit
@@ -96,11 +100,70 @@ def elenca_file_creati(tutti: bool = False, nome_timeline: str | None = None) ->
         c = per_cartella[os.path.dirname(e["file"])]
         c["file"] += 1
         c["mb"] = round(c["mb"] + e["byte"] / 1e6, 1)
+    non_usati = []
+    if reel:
+        try:
+            non_usati = file_di_lavoro_non_usati(reel)
+        except Exception:  # noqa: BLE001 - senza Resolve: solo l'elenco registrato
+            non_usati = []
     return {"esito": "ok", "progetto": reel or "tutti", "totale_file": len(presenti),
             "totale_mb": round(sum(e["byte"] for e in presenti) / 1e6, 1),
             "per_cartella": dict(per_cartella), "file": presenti[:MAX_VOCI_ELENCO],
             "troncato": len(presenti) > MAX_VOCI_ELENCO,
-            "nota": "Elenco da mostrare a Diego. Si cancella solo col suo via (pulisci_progetto o sposta_nel_cestino)."}
+            "non_usati_nel_reel": non_usati[:MAX_VOCI_ELENCO],
+            "non_usati_mb": round(sum(e["byte"] for e in non_usati) / 1e6, 1),
+            "nota": "Elenco da mostrare a Diego. Si cancella solo col suo via (pulisci_progetto o sposta_nel_cestino). "
+                    "'non_usati_nel_reel': file di lavoro fuori da _claude che nessuna timeline usa (overlay vecchi, "
+                    "trascrizioni accanto al girato, mix SFX superati)."}
+
+
+ESTENSIONI_GRAFICHE = (".mov", ".mp4", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".psd")
+
+
+def _cartella_master(reel: str, f: str) -> bool:
+    """Il master finale sta nella radice del reel: mai toccarlo."""
+    return os.path.dirname(os.path.abspath(f)) == os.path.abspath(reel) and f.lower().endswith((".mp4", ".mov"))
+
+
+def file_di_lavoro_non_usati(reel: str) -> list[dict]:
+    """29 nov 2026 (REEL 019): elenca_file_creati vedeva solo 4 render di prova; restavano fuori gli overlay
+    vecchi caricati in GRAFICHE, i .trascrizione accanto al girato e "SFX/CLAUDE mix v1". Qui si cercano nel
+    reel i file di lavoro che NESSUNA timeline del progetto usa:
+    - GRAFICHE/* non usati in timeline;
+    - *.trascrizione.json / .stato ovunque nel reel;
+    - SFX/CLAUDE mix v*/ non usati.
+    Mai il girato, la musica in AUDIO, gli SFX originali o il master nella radice."""
+    usati = _file_usati_dal_progetto()
+    trovati = []
+
+    def aggiungi(f, motivo):
+        if os.path.abspath(f) in usati or _cartella_master(reel, f):
+            return
+        trovati.append({"file": f, "motivo": motivo, "byte": os.path.getsize(f) if os.path.isfile(f) else 0})
+
+    graf = os.path.join(reel, "GRAFICHE")
+    if os.path.isdir(graf):
+        for nome in sorted(os.listdir(graf)):
+            f = os.path.join(graf, nome)
+            if os.path.isfile(f) and nome.lower().endswith(ESTENSIONI_GRAFICHE):
+                aggiungi(f, "grafica in GRAFICHE non usata da nessuna timeline")
+    for r, dirs, files in os.walk(reel):
+        if os.path.basename(r) == "_claude":
+            dirs[:] = []  # _claude si pulisce con pulisci_progetto
+            continue
+        for nome in files:
+            if ".trascrizione." in nome:
+                aggiungi(os.path.join(r, nome), "trascrizione accanto al girato (dalla 0.2.10 vanno in _claude)")
+    sfx = os.path.join(reel, "SFX")
+    if os.path.isdir(sfx):
+        for nome in sorted(os.listdir(sfx)):
+            d = os.path.join(sfx, nome)
+            if os.path.isdir(d) and nome.upper().startswith("CLAUDE MIX"):
+                dentro = [os.path.abspath(os.path.join(d, x)) for x in os.listdir(d)]
+                if not any(x in usati for x in dentro):
+                    trovati.append({"file": d, "motivo": "mix SFX di Claude superato (nessuna clip in timeline)",
+                                    "byte": sum(os.path.getsize(x) for x in dentro if os.path.isfile(x))})
+    return trovati
 
 
 def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
@@ -110,7 +173,16 @@ def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
     noti = {e["file"] for e in _json_leggi(os.path.join(CARTELLA, "file_creati.json"), [])}
     estranei = [f for f in file if f not in noti]
     if estranei:
-        raise ErroreToolkit(f"Questi file non li ha creati il toolkit, non li tocco: {estranei}")
+        # 0.2.10: anche i file di lavoro del reel che nessuna timeline usa (stesso elenco di elenca_file_creati)
+        try:
+            from .operazioni import cartella_reel
+            reel = cartella_reel(None)
+            ammessi = {e["file"] for e in file_di_lavoro_non_usati(reel)} if reel else set()
+        except Exception:  # noqa: BLE001
+            ammessi = set()
+        estranei = [f for f in estranei if f not in ammessi]
+    if estranei:
+        raise ErroreToolkit(f"Questi file non li ha creati il toolkit e non sono tra i file di lavoro non usati: {estranei}")
     spostati = []
     for f in file:
         script = f'tell application "Finder" to delete POSIX file "{f}"'
@@ -208,7 +280,69 @@ def salva_progetto(nome_deciso_da_diego: str) -> dict:
         raise ErroreToolkit(f"Il progetto aperto è '{p.GetName()}', non '{nome_deciso_da_diego}'. Non salvo.")
     from .connessione import resolve
     ok = resolve().GetProjectManager().SaveProject()
-    return {"esito": "ok" if ok else "bloccato", "progetto": p.GetName()}
+    out = {"esito": "ok" if ok else "bloccato", "progetto": p.GetName()}
+    if ok:
+        out["passaggio_automatico"] = _passaggio_automatico()
+    return out
+
+
+def _passaggio_automatico() -> str:
+    """29 nov 2026 (REEL 019): leggi_passaggio era vuoto perché nessuno aveva chiamato scrivi_passaggio. A ogni
+    salvataggio si aggiunge una voce automatica (timeline corrente, impronta, cancelli color/audio). Le voci
+    scritte a mano con scrivi_passaggio restano quelle importanti."""
+    try:
+        from .stato import fotografia
+        foto = fotografia(None)
+        audio_reg = stato_audio()
+        voce = {"ora": time.strftime("%Y-%m-%d %H:%M"), "fase": "salvataggio automatico",
+                "fatto": [f"progetto salvato, timeline {foto['timeline']} con {foto['numero_clip']} clip"],
+                "verificato": [], "non_verificato": [],
+                "manca": [] if audio_reg else ["misure audio per traccia non registrate (misura_tracce_audio)"],
+                "impronta_timeline": foto["impronta"], "automatico": True}
+        path = _file_progetto("passaggi")
+        storia = _json_leggi(path, [])
+        storia.append(voce)
+        _json_scrivi(path, storia[-100:])
+        return path
+    except Exception as e:  # noqa: BLE001 - il salvataggio vale comunque
+        return f"non scritto: {e}"
+
+
+MARCHI_COPIA = ("BACKUP ", "_archived_v", "_MISURA_AUDIO_")
+
+
+def elimina_timeline_copie(nomi: list[str], conferma_diego: str) -> dict:
+    """29 nov 2026 (REEL 019): le copie create dai comandi (BACKUP nn, *_archived_vNN, copie di misura) restavano
+    nel progetto e per cancellarle serviva l'MCP generico con conferme di sicurezza. Qui si cancellano SOLO
+    timeline con quei nomi, mai la timeline corrente, solo col via di Diego. È definitivo (in Resolve si
+    annulla solo con cmd+Z subito dopo)."""
+    if not conferma_diego.strip():
+        raise ErroreToolkit("Serve il via di Diego: riporta le sue parole in conferma_diego.")
+    p = progetto()
+    corrente = p.GetCurrentTimeline()
+    nome_corrente = corrente.GetName() if corrente else ""
+    rifiutate = [n for n in nomi if not any(m in n for m in MARCHI_COPIA)]
+    if rifiutate:
+        raise ErroreToolkit(f"Cancello solo copie (BACKUP, _archived_v, _MISURA_AUDIO_). Non sono copie: {rifiutate}")
+    if nome_corrente in nomi:
+        raise ErroreToolkit(f"'{nome_corrente}' è la timeline corrente: non la cancello.")
+    trovate, mancanti = [], []
+    tutte = [p.GetTimelineByIndex(i) for i in range(1, (p.GetTimelineCount() or 0) + 1)]
+    for n in nomi:
+        t = [x for x in tutte if x and x.GetName() == n]
+        if len(t) != 1:
+            mancanti.append(n)
+        else:
+            trovate.append(t[0])
+    if mancanti:
+        raise ErroreToolkit(f"Timeline non trovate (o con nome doppio): {mancanti}. Usa elenca_timeline.")
+    prima = p.GetTimelineCount()
+    if not p.GetMediaPool().DeleteTimelines(trovate):
+        raise ErroreToolkit("Resolve ha rifiutato la cancellazione delle timeline.")
+    dopo = p.GetTimelineCount()
+    if prima - dopo != len(trovate):
+        raise ErroreToolkit(f"Cancellate {prima - dopo} timeline su {len(trovate)}: controllare in Resolve.")
+    return {"esito": "ok", "cancellate": nomi, "timeline_rimaste": dopo, "corrente": nome_corrente}
 
 
 # ---------------------------------------------------------------- stili usati ("ogni reel è nuovo")
@@ -271,4 +405,11 @@ def chiudi_audio(misura_mix_file: dict) -> dict:
         problemi.append(f"Mix a {l} LUFS, obiettivo {a['lufs_obiettivo']} ±{a['tolleranza_lufs']}.")
     if tp is None or tp > a["true_peak_max"]:
         problemi.append(f"True peak {tp} dBTP, massimo {a['true_peak_max']}.")
-    return {"esito": "ok" if not problemi else "aperto", "problemi": problemi, "tracce": tracce, "mix": misura_mix_file}
+    out = {"esito": "ok" if not problemi else "aperto", "problemi": problemi, "tracce": tracce, "mix": misura_mix_file}
+    if not tracce:
+        out["come_chiudere"] = ("misura_tracce_audio({'voce': [1], 'musica': [2], 'sfx': [3, 4]}) misura e registra "
+                                "da sola voce, musica e SFX su copie della timeline (niente lettura a mano in Fairlight)")
+    if l is not None and (abs(l - a["lufs_obiettivo"]) > a["tolleranza_lufs"] or (tp is not None and tp > a["true_peak_max"])):
+        from .misure_audio import suggerisci_limiter
+        out["suggerimento_master"] = suggerisci_limiter(misura_mix_file)
+    return out

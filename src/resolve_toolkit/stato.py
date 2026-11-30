@@ -101,3 +101,28 @@ def confronta(prima: dict, dopo: dict) -> dict:
         "nuove": [f'{c["nome"]} ({c["tipo"]} {c["traccia"]}, {c["inizio"]}-{c["fine"]})' for c in nuove],
         "spostate": spostate,
     }
+
+
+def compatta(foto: dict) -> dict:
+    """29 nov 2026 (REEL 019): stato_timeline restituiva ogni volta tutte le clip audio una per una (decine di
+    SFX): risposte lunghissime a ogni passo. Versione compatta: impronta, tracce, clip video complete
+    (servono gli id) e per ogni traccia audio solo numero di clip, primo inizio e ultima fine."""
+    video = [c for c in foto["clip"] if c["tipo"] == "video"]
+    altre = {}
+    for c in foto["clip"]:
+        if c["tipo"] == "video":
+            continue
+        k = f"{c['tipo']} {c['traccia']}"
+        r = altre.setdefault(k, {"clip": 0, "inizio_relativo": c["inizio_relativo"], "fine": c["fine"], "nomi": set()})
+        r["clip"] += 1
+        r["inizio_relativo"] = min(r["inizio_relativo"], c["inizio_relativo"])
+        r["fine"] = max(r["fine"], c["fine"])
+        r["nomi"].add(c["nome"])
+    for r in altre.values():
+        nomi = sorted(r.pop("nomi"))
+        r["nomi"] = nomi[:6] + ([f"... altri {len(nomi) - 6}"] if len(nomi) > 6 else [])
+    out = {k: v for k, v in foto.items() if k != "clip"}
+    out["clip_video"] = video
+    out["tracce_audio_e_sottotitoli"] = altre
+    out["nota"] = "Versione compatta: per gli id delle clip audio usare stato_timeline(compatto=False)."
+    return out
