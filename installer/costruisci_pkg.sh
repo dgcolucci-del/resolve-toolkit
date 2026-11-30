@@ -14,7 +14,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # contenuto installato in /Library/Application Support/ResolveToolkit/src
 mkdir -p "$TMP/root/src" "$TMP/scripts" "$TMP/flat/base.pkg"
-cp -R "$RADICE/src" "$RADICE/pyproject.toml" "$RADICE/README.md" "$RADICE/installer" "$TMP/root/src/"
+cp -R "$RADICE/src" "$RADICE/pyproject.toml" "$RADICE/README.md" "$RADICE/installer" "$RADICE/cloud" "$TMP/root/src/"
 find "$TMP/root" -name __pycache__ -prune -exec rm -rf {} +
 find "$TMP/root" -name "*.egg-info" -prune -exec rm -rf {} +
 cp "$RADICE/installer/scripts/postinstall" "$TMP/scripts/postinstall"
