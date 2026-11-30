@@ -100,10 +100,58 @@ def _anteprima(path_frame, boxes, W, H, out):
 TEMPO_MAX_MAPPA_S = 50  # il ponte col Mac chiude a 80 s (23 nov 2026: la prima chiamata su 12 clip è scaduta)
 
 
+def _tracce_sopra(t, traccia: int) -> list[int]:
+    return list(range(traccia + 1, (t.GetTrackCount("video") or 0) + 1))
+
+
+def _nascondi_tracce(t, tracce: list[int]) -> list[int]:
+    """Spegne le tracce video sopra quella analizzata (sottotitoli/grafiche già messi) e restituisce quelle
+    davvero spente, da riaccendere dopo. 29 nov 2026 (REEL 019): l'OCR leggeva come scritte i nostri sottotitoli."""
+    spente = []
+    for n in tracce:
+        try:
+            if t.GetIsTrackEnabled("video", n) and t.SetTrackEnable("video", n, False):
+                spente.append(n)
+        except Exception:  # noqa: BLE001 - versione senza questi metodi: si filtra solo il testo
+            pass
+    return spente
+
+
+def _riaccendi_tracce(t, tracce: list[int]) -> list[int]:
+    non_riaccese = []
+    for n in tracce:
+        try:
+            if not t.SetTrackEnable("video", n, True):
+                non_riaccese.append(n)
+        except Exception:  # noqa: BLE001
+            non_riaccese.append(n)
+    return non_riaccese
+
+
+def _filtra_testi_ignorati(boxes: list[dict], testi_da_ignorare: list[str]) -> list[dict]:
+    if not testi_da_ignorare:
+        return boxes
+    parole = {w.upper().strip(".,!?;:'\"") for t_ in testi_da_ignorare for w in t_.split() if len(w) > 1}
+    out = []
+    for b in boxes:
+        if b.get("tipo") == "testo":
+            letto = {w.upper().strip(".,!?;:'\"") for w in (b.get("testo") or "").split()}
+            if letto and letto <= parole:
+                continue
+        out.append(b)
+    return out
+
+
 def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, traccia: int = 1,
-               da_clip: int = 1) -> dict:
+               da_clip: int = 1, frame: list[int] | None = None, nascondi_tracce_sopra: bool = True,
+               testi_da_ignorare: list[str] | None = None) -> dict:
     """Fotogrammi della timeline (quindi con zoom e reframe già applicati), visi e scritte per clip,
     fasce libere per clip e fascia comune per tutti i sottotitoli.
+    frame: fotogrammi in più (relativi all'inizio timeline) da analizzare, es. inizio/metà/fine di OGNI riga di
+    sottotitolo. 29 nov 2026 (REEL 019): con 3 campioni a clip il logo ricamato che scendeva nella fascia
+    (clip 10, frame 888-930) non era stato visto.
+    nascondi_tracce_sopra: le tracce video sopra quella analizzata si spengono durante l'export e si riaccendono.
+    testi_da_ignorare: righe di sottotitolo già in timeline, da non contare come scritte in scena.
     Se il tempo stringe si ferma prima degli 80 s del ponte e risponde "parziale" con continua_da:
     richiamare con da_clip=continua_da (le clip già fatte restano nel file della mappa)."""
     t = trova_timeline(nome_timeline)
@@ -121,67 +169,116 @@ def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, tra
         per_clip = [c for c in salvata.get("clip", []) if c["indice"] < da_clip]
         motori = set(salvata.get("motore", []))
     t0 = time.time()
+    inizio_tl = t.GetStartFrame()
+    extra = sorted({inizio_tl + int(x) for x in (frame or [])})
     items = t.GetItemListInTrack("video", traccia) or []
     continua_da = None
-    for i, item in enumerate(items, start=1):
-        if i < da_clip:
-            continue
-        if time.time() - t0 > TEMPO_MAX_MAPPA_S:
-            continua_da = i
-            break
-        a, b = item.GetStart(), item.GetEnd()
-        frames = sorted({a + (b - a) * (k + 1) // (campioni_per_clip + 1) for k in range(campioni_per_clip)})
-        boxes_clip, fasce_clip, anteprime = [], [], []
-        for fr in frames:
-            p = immagini.esporta_frame(t, fr, os.path.join(cartella, f"{i:03d}_{fr}.png"))
-            registra_file(p, "frame per mappa zone")
-            w_img, h_img = Image.open(p).size
-            r = visione.rileva(p)
-            motori.add(r["motore"])
-            bx = box_affidabili(_scala_box(r["box"], w_img, h_img, W, H))
-            boxes_clip += [{**x, "frame": fr} for x in bx]
-            fasce_clip.append(fasce_libere(bx))
-            ant = _anteprima(p, bx, W, H, p.replace(".png", "_zone.png"))
-            registra_file(ant, "anteprima zone")
-            anteprime.append(ant)
-        libere = intersezione_fasce(fasce_clip)
-        per_clip.append({"indice": i, "nome": item.GetName(), "inizio": a, "fine": b, "box": boxes_clip,
-                         "fasce_libere": libere, "anteprime": anteprime})
+    spente = _nascondi_tracce(t, _tracce_sopra(t, traccia)) if nascondi_tracce_sopra else []
+    try:
+        for i, item in enumerate(items, start=1):
+            if i < da_clip:
+                continue
+            if time.time() - t0 > TEMPO_MAX_MAPPA_S:
+                continua_da = i
+                break
+            a, b = item.GetStart(), item.GetEnd()
+            frames = {a + (b - a) * (k + 1) // (campioni_per_clip + 1) for k in range(campioni_per_clip)}
+            frames |= {x for x in extra if a <= x < b}
+            boxes_clip, fasce_clip, anteprime = [], [], []
+            for fr in sorted(frames):
+                p = immagini.esporta_frame(t, fr, os.path.join(cartella, f"{i:03d}_{fr}.png"))
+                registra_file(p, "frame per mappa zone")
+                w_img, h_img = Image.open(p).size
+                r = visione.rileva(p)
+                motori.add(r["motore"])
+                bx = box_affidabili(_scala_box(r["box"], w_img, h_img, W, H))
+                bx = _filtra_testi_ignorati(bx, testi_da_ignorare or [])
+                boxes_clip += [{**x, "frame": fr} for x in bx]
+                fasce_clip.append(fasce_libere(bx))
+                ant = _anteprima(p, bx, W, H, p.replace(".png", "_zone.png"))
+                registra_file(ant, "anteprima zone")
+                anteprime.append(ant)
+            libere = intersezione_fasce(fasce_clip)
+            per_clip.append({"indice": i, "nome": item.GetName(), "inizio": a, "fine": b, "box": boxes_clip,
+                             "fasce_libere": libere, "frame_analizzati": len(frames), "anteprime": anteprime})
+    finally:
+        non_riaccese = _riaccendi_tracce(t, spente)
+    if non_riaccese:
+        raise ErroreToolkit(f"ATTENZIONE: le tracce video {non_riaccese} sono rimaste spente dopo la mappa: "
+                            "riaccenderle a mano (pagina Edit, icona della traccia).")
     comune = intersezione_fasce([c["fasce_libere"] for c in per_clip])
     testo_ok = "Apple Vision" in motori
     with open(file_mappa, "w") as fm:
         json.dump({"clip": per_clip, "motore": sorted(motori)}, fm)
     if continua_da:
         return {"esito": "parziale", "fatte": len(per_clip), "totale": len(items), "continua_da": continua_da,
-                "prossimo_passo": f"richiama mappa_zone con da_clip={continua_da}",
-                "clip": per_clip}
+                "prossimo_passo": f"richiama mappa_zone con da_clip={continua_da} (stessi frame e testi)",
+                "tracce_spente_e_riaccese": spente, "clip": per_clip}
     return {
         "esito": "ok",
         "fps": t.GetSetting("timelineFrameRate"),
-        "inizio_timeline": t.GetStartFrame(),
+        "inizio_timeline": inizio_tl,
         "motore": sorted(motori),
         "fascia_comune": comune,
+        "tracce_spente_e_riaccese": spente,
         "clip": per_clip,
         "da_confermare_a_occhio": "loghi ricamati e scritte piccole" if testo_ok else
                                   "SCRITTE E LOGHI NON RILEVATI (manca Apple Vision): guardare tutte le anteprime",
     }
 
 
+def frame_delle_righe(righe: list[dict], fps: float = 25.0) -> list[int]:
+    """Inizio, metà e fine di ogni riga (tempi in secondi dall'inizio timeline) da passare a mappa_zone(frame=...)."""
+    out = set()
+    for r in righe:
+        a, b = r["inizio_s"], r["fine_s"]
+        for s_ in (a, (a + b) / 2, max(a, b - 1 / fps)):
+            out.add(int(round(s_ * fps)))
+    return sorted(out)
+
+
 # ---------------------------------------------------------------- piano sottotitoli
 
+def _larghezza_testo(testo: str, altezza_testo_px: float, stile: dict) -> float:
+    """Stima della larghezza: stile["larghezza_carattere"] = larghezza media di un carattere in frazioni
+    dell'altezza (Barlow/Archivo Narrow maiuscolo circa 0,45; font larghi 0,6). Più margine laterale."""
+    return len(testo) * altezza_testo_px * float(stile.get("larghezza_carattere", 0.5))
+
+
+def _spezza(g: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Divide un gruppo di parole in due, il più possibile in parti uguali per caratteri."""
+    tot = sum(len(w["testo"]) + 1 for w in g)
+    acc, k = 0, 1
+    for i, w in enumerate(g[:-1], start=1):
+        acc += len(w["testo"]) + 1
+        k = i
+        if acc >= tot / 2:
+            break
+    return g[:k], g[k:]
+
+
 def piano_sottotitoli(parole: list[dict], stile: dict, zone: dict, altezza_testo_px: float,
-                      max_caratteri: int = 22, pausa_a_capo_s: float = 0.35) -> dict:
-    """parole: [{"testo","inizio_s","fine_s"}] da trascrizione corretta sull'audio vero.
-    stile: OBBLIGATORIO, scelto con Diego per questo reel (font, colori, animazione)."""
+                      max_caratteri: int = 22, pausa_a_capo_s: float = 0.35, y_centro_px: float | None = None) -> dict:
+    """parole: [{"testo","inizio_s","fine_s"}] da trascrizione corretta sull'audio vero (tempi dall'inizio timeline).
+    stile: OBBLIGATORIO, scelto con Diego per questo reel (font, colori, animazione; facoltativo larghezza_carattere).
+    y_centro_px: altezza scelta con Diego (se manca: poco sopra la safe zone inferiore, scelta del 9 nov 2026).
+    Regola del 29 nov 2026 (REEL 019): sottotitoli SEMPRE centrati, mai spostati di lato. Se un viso o un logo
+    entra nella fascia, la riga si ACCORCIA (si spezza in righe più corte) finché sta nello spazio libero al centro.
+    zone: risultato di mappa_zone, meglio se fatto con frame=frame_delle_righe(...)."""
     if not stile or not stile.get("font"):
         raise ErroreToolkit("Manca lo stile di questo reel: niente stili fissi, sceglierlo con Diego (2-3 proposte su frame reali).")
     if stile.get("interlinea", 1.0) > regole()["sottotitoli"]["interlinea_max"]:
         raise ErroreToolkit("Interlinea troppo larga: Diego la vuole stretta.")
-    sz0 = regole()["safe_zone"]
-    # altezza unica: poco sopra la safe zone inferiore (scelta del 9 nov 2026)
-    y_centro = sz0["basso_px"] - 10 - altezza_testo_px / 2
+    sz = regole()["safe_zone"]
+    W = regole()["formato"]["larghezza"]
+    if y_centro_px is None:
+        y_centro_px = sz["basso_px"] - 10 - altezza_testo_px / 2
+    if not (sz["alto_px"] + altezza_testo_px / 2 <= y_centro_px <= sz["basso_px"] - altezza_testo_px / 2):
+        raise ErroreToolkit(f"Altezza {y_centro_px} fuori dalla safe zone ({sz['alto_px']}-{sz['basso_px']} px).")
     fps = float(zone.get("fps") or 25)
     inizio_tl = zone.get("inizio_timeline") or 0
+    m = regole()["sottotitoli"]["margine_viso_px"]
+    a_fascia, z_fascia = y_centro_px - altezza_testo_px / 2 - m, y_centro_px + altezza_testo_px / 2 + m
 
     gruppi, corrente = [], []
     for p in parole:
@@ -194,39 +291,55 @@ def piano_sottotitoli(parole: list[dict], stile: dict, zone: dict, altezza_testo
     if corrente:
         gruppi.append(corrente)
 
-    W = regole()["formato"]["larghezza"]
-    sz = regole()["safe_zone"]
-    m = regole()["sottotitoli"]["margine_viso_px"]
-    a_fascia, z_fascia = y_centro - altezza_testo_px / 2 - m, y_centro + altezza_testo_px / 2 + m
-    piano, da_decidere = [], []
-    for g in gruppi:
-        inizio, fine = g[0]["inizio_s"], g[-1]["fine_s"]
-        lati_occupati = set()
+    def box_nella_fascia(inizio, fine):
+        """Box (visi e scritte) dei fotogrammi analizzati dentro il tempo della riga e dentro la fascia."""
+        out = []
         for c in zone.get("clip", []):
-            c_in, c_out = (c["inizio"] - inizio_tl) / fps, (c["fine"] - inizio_tl) / fps
-            if c_out <= inizio or c_in >= fine:
-                continue
             for b in c["box"]:
-                if b["y"] < z_fascia and b["y"] + b["h"] > a_fascia:
-                    if b["x"] < W / 2:
-                        lati_occupati.add("sinistra")
-                    if b["x"] + b["w"] > W / 2:
-                        lati_occupati.add("destra")
-        if not lati_occupati:
-            x = "centro"
-        elif len(lati_occupati) == 1:
-            x = "destra" if "sinistra" in lati_occupati else "sinistra"
-        else:
-            x = "da_decidere"
-        riga = {"testo": " ".join(w["testo"] for w in g), "inizio_s": inizio, "fine_s": fine,
-                "parole": g, "y_centro_px": round(y_centro), "allineamento": x}
-        if x == "da_decidere":
-            da_decidere.append(riga["testo"])
-        piano.append(riga)
+                t_box = (b.get("frame", c["inizio"]) - inizio_tl) / fps
+                dentro = inizio - 0.5 / fps <= t_box <= fine + 0.5 / fps if "frame" in b else \
+                    not ((c["fine"] - inizio_tl) / fps <= inizio or (c["inizio"] - inizio_tl) / fps >= fine)
+                if dentro and b["y"] < z_fascia and b["y"] + b["h"] > a_fascia:
+                    out.append(b)
+        return out
+
+    def mezza_larghezza_libera(boxes):
+        """Metà della larghezza libera attorno al centro (il testo è centrato): limite = box più vicino al centro."""
+        if any(b["x"] <= W / 2 <= b["x"] + b["w"] for b in boxes):
+            return 0.0
+        lim = W / 2 - max(sz["lato_sinistro_px"], sz["lato_destro_px"])
+        for b in boxes:
+            d = (b["x"] - W / 2) if b["x"] > W / 2 else (W / 2 - (b["x"] + b["w"]))
+            lim = min(lim, d - m)
+        return max(0.0, lim)
+
+    piano, da_decidere, accorciate = [], [], 0
+    coda = list(gruppi)
+    while coda:
+        g = coda.pop(0)
+        inizio, fine = g[0]["inizio_s"], g[-1]["fine_s"]
+        testo = " ".join(w["testo"] for w in g)
+        boxes = box_nella_fascia(inizio, fine)
+        libero = mezza_larghezza_libera(boxes)
+        serve = _larghezza_testo(testo, altezza_testo_px, stile) / 2
+        if serve > libero:
+            if len(g) > 1:
+                prima, dopo = _spezza(g)
+                coda[0:0] = [prima, dopo]
+                accorciate += 1
+                continue
+            da_decidere.append({"testo": testo, "inizio_s": inizio, "motivo":
+                                "viso o logo al centro della fascia: neanche una parola sola ci sta" if libero == 0
+                                else "parola troppo larga per lo spazio libero al centro"})
+        piano.append({"testo": testo, "inizio_s": inizio, "fine_s": fine, "parole": g,
+                      "y_centro_px": round(y_centro_px), "allineamento": "centro",
+                      "mezza_larghezza_libera_px": round(libero)})
     return {"esito": "ok" if not da_decidere else "da_decidere_con_diego", "da_decidere": da_decidere,
-            "stile": stile, "y_centro_px": round(y_centro), "righe": piano,
+            "stile": stile, "y_centro_px": round(y_centro_px), "righe": piano, "righe_accorciate": accorciate,
             "margini_laterali_px": [sz["lato_sinistro_px"], W - sz["lato_destro_px"]],
-            "nota": "Stessa altezza per tutte le righe. Se 'allineamento' non è centro, c'è un viso o logo nella fascia: testo spostato di lato."}
+            "nota": "Stessa altezza e SEMPRE centrati (29 nov 2026). Dove c'era un viso o un logo nella fascia la "
+                    "riga è stata accorciata. 'da_decidere': nemmeno una parola ci sta, scegliere con Diego "
+                    "un'altra altezza per tutto il reel (mai spostare di lato)."}
 
 
 # ---------------------------------------------------------------- controllo grafiche sul render

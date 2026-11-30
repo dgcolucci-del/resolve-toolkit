@@ -167,6 +167,11 @@ class FintaTimeline:
     def GetVoiceIsolationState(self, tr): return self.voce.get(tr)
     def AddMarker(self, *a):
         self.marker = getattr(self, "marker", []) + [a]; return True
+    def GetIsTrackEnabled(self, tipo, n):
+        return getattr(self, "abilitate", {}).get((tipo, n), True)
+    def SetTrackEnable(self, tipo, n, v):
+        self.abilitate = getattr(self, "abilitate", {}); self.abilitate[(tipo, n)] = bool(v)
+        self.storico_abilitazioni = getattr(self, "storico_abilitazioni", []) + [(tipo, n, bool(v))]; return True
 
 
 class FintoMediaPool:
@@ -175,6 +180,11 @@ class FintoMediaPool:
         self.record_assoluto, self.end_escluso = record_assoluto, end_escluso
 
     def GetRootFolder(self): return self.radice
+
+    def DeleteTimelines(self, tl):
+        for t in tl:
+            self.p.timeline.remove(t)
+        return True
 
     def CreateEmptyTimeline(self, nome):
         t = FintaTimeline(nome, 90000, "25")

@@ -30,7 +30,9 @@ PREDEFINITE = {
                 "coda_tenuta_s": 0.08,        # ...per almeno 80 ms (coda e decadimento interi)
                 "coda_extra_s": 0.0},
     # Sottotitoli (preferenze: interlinea stretta 18 nov, stessa altezza 9 nov, mai sopra visi/loghi)
-    "sottotitoli": {"interlinea_max": 1.0, "stessa_altezza": True, "margine_viso_px": 30},
+    # sempre_centrati: 29 nov 2026, REEL 019 Prato Pescheria: "i sottotitoli devono essere sempre giustificati al
+    # centro"; se un logo entra nella fascia si accorcia la riga, mai spostarla di lato
+    "sottotitoli": {"interlinea_max": 1.0, "stessa_altezza": True, "sempre_centrati": True, "margine_viso_px": 30},
     # Punch-in (17 nov 2026, SIMEL 004): margine sopra la testa
     "punch_in": {"margine_testa_px": 40},
     # Divieti espliciti
