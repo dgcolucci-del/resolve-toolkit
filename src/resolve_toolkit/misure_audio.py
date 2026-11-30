@@ -1,0 +1,253 @@
+"""Misure audio senza leggere a mano il Loudness Meter di Fairlight.
+
+29 nov 2026 (REEL 019 Prato Pescheria):
+- registra_misure_audio voleva i LUFS di voce, musica e SFX letti a mano in Fairlight traccia per traccia in
+  solo: non è mai stato fatto e il cancello audio non si è chiuso;
+- il render di prova "solo audio" (video leggero 540x960) ci ha messo 5 minuti per 41 s di timeline, perché
+  Resolve calcola comunque color e Fusion di ogni fotogramma.
+
+Qui le misure si fanno su COPIE temporanee della timeline:
+- tracce video spente nella copia (niente color/Fusion da calcolare, NON CONFERMATO quanto acceleri:
+  il tempo vero di render viene riportato);
+- per ogni gruppo (voce, musica, sfx) una copia in cui restano SOLO le clip audio di quel gruppo
+  (SetTrackEnable sulle tracce audio non ha effetto sul render, 16 nov 2026: le clip si tolgono dalla copia);
+- render "video leggero + PCM" (Export Video mai spento, 23 nov 2026), misura con ffmpeg ebur128,
+  registrazione automatica nel cancello audio e cancellazione delle copie.
+La timeline di Diego non viene mai toccata.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+from . import audio
+from .connessione import ErroreToolkit, progetto, trova_timeline
+from .lavoro import CARTELLA, registra_file, registra_misure_audio
+
+PREFISSO = "_MISURA_AUDIO_"
+FILE_LOTTI = os.path.join(CARTELLA, "misure_audio_lotti.json")
+
+
+def _leggi_lotti() -> dict:
+    try:
+        with open(FILE_LOTTI) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _scrivi_lotti(d: dict) -> None:
+    os.makedirs(os.path.dirname(FILE_LOTTI), exist_ok=True)
+    with open(FILE_LOTTI, "w") as f:
+        json.dump(d, f, indent=2)
+
+
+def _copia_per_misura(p, originale, nome: str, tracce_audio_tenute: list[int] | None):
+    """Copia della timeline: tracce video spente, clip audio solo delle tracce tenute (None = tutte)."""
+    copia = originale.DuplicateTimeline(nome)
+    if not copia:
+        raise ErroreToolkit(f"Non riesco a creare la copia {nome} per la misura.")
+    p.SetCurrentTimeline(copia)
+    for n in range(1, (copia.GetTrackCount("video") or 0) + 1):
+        try:
+            copia.SetTrackEnable("video", n, False)
+        except Exception:  # noqa: BLE001 - si renderizza col video: più lento, misura uguale
+            pass
+    if tracce_audio_tenute is not None:
+        via = []
+        for n in range(1, (copia.GetTrackCount("audio") or 0) + 1):
+            if n not in tracce_audio_tenute:
+                via += copia.GetItemListInTrack("audio", n) or []
+        if via and not copia.DeleteClips(via, False):
+            raise ErroreToolkit(f"Non riesco a togliere le altre tracce audio dalla copia {nome}.")
+    return copia
+
+
+def _cancella_copie(p, nomi: list[str], originale_nome: str) -> list[str]:
+    """Cancella SOLO le copie create qui (nome con il prefisso) e torna sulla timeline di Diego."""
+    mp = p.GetMediaPool()
+    da_cancellare = []
+    for i in range(1, (p.GetTimelineCount() or 0) + 1):
+        t = p.GetTimelineByIndex(i)
+        if t and t.GetName() in nomi and t.GetName().startswith(PREFISSO):
+            da_cancellare.append(t)
+    try:
+        originale = trova_timeline(originale_nome)
+        p.SetCurrentTimeline(originale)
+    except ErroreToolkit:
+        pass
+    if da_cancellare:
+        mp.DeleteTimelines(da_cancellare)
+    rimaste = [t.GetName() for t in (p.GetTimelineByIndex(i) for i in range(1, (p.GetTimelineCount() or 0) + 1))
+               if t and t.GetName() in nomi]
+    return rimaste
+
+
+def _avvia_prossimo(p, lotto: dict) -> str | None:
+    """Un render alla volta (17 nov 2026: con job vecchi in coda StartRendering resta "Ready"): la copia del
+    prossimo gruppo diventa corrente, job nuovo, partenza, poi si torna sulla timeline di Diego."""
+    from .operazioni import _apri_pagina_edit
+    for g, v in lotto["voci"].items():
+        if v.get("job") is None and not v.get("errore"):
+            copia = trova_timeline(v["copia"])
+            _apri_pagina_edit(forza=True)
+            p.DeleteAllRenderJobs()
+            p.SetCurrentTimeline(copia)
+            try:
+                if not p.SetCurrentRenderFormatAndCodec("mov", "H264"):
+                    raise ErroreToolkit("Formato mov/H264 rifiutato per la misura.")
+                ok = p.SetRenderSettings({"TargetDir": lotto["cartella"], "CustomName": g, "SelectAllFrames": True,
+                                          "ExportVideo": True, "ExportAudio": True, "AudioCodec": "lpcm",
+                                          "VideoQuality": 1000, "FormatWidth": 270, "FormatHeight": 480})
+                if not ok:
+                    raise ErroreToolkit("Impostazioni di render rifiutate per la misura.")
+                job = p.AddRenderJob()
+                if not job:
+                    raise ErroreToolkit(f"Job di misura non creato per '{g}'.")
+                partito = p.StartRendering([job])
+                if not partito:
+                    time.sleep(1.5)
+                    partito = p.StartRendering([job])
+                if not partito:
+                    raise ErroreToolkit("Il render di misura non parte. Non premere Render nella coda: avvisa Diego.")
+                v["job"], v["avvio"] = job, time.time()
+                return g
+            finally:
+                try:
+                    p.SetCurrentTimeline(trova_timeline(lotto["timeline"]))
+                except ErroreToolkit:
+                    pass
+    return None
+
+
+def misura_tracce_audio(gruppi: dict[str, list[int]], nome_timeline: str | None = None,
+                        includi_mix: bool = True) -> dict:
+    """gruppi: es. {"voce": [1], "musica": [2], "sfx": [3, 4]} (tracce audio della timeline).
+    Crea una copia temporanea per gruppo (e per il mix completo se includi_mix) e avvia il primo render leggero.
+    Risponde subito con id_lotto: poi stato_misure_tracce(id_lotto), che avvia i render successivi uno alla volta."""
+    from .operazioni import CARTELLA_PROVE
+    gruppi = gruppi or {}
+    if not gruppi and not includi_mix:
+        raise ErroreToolkit("Indica i gruppi di tracce audio, es. {'voce': [1], 'musica': [2], 'sfx': [3, 4]}.")
+    p = progetto()
+    originale = trova_timeline(nome_timeline)
+    nome_orig = originale.GetName()
+    n_audio = originale.GetTrackCount("audio") or 0
+    for g, tr in gruppi.items():
+        fuori = [n for n in tr if not 1 <= n <= n_audio]
+        if fuori:
+            raise ErroreToolkit(f"Gruppo '{g}': tracce {fuori} inesistenti (la timeline ha {n_audio} tracce audio).")
+    if p.IsRenderingInProgress():
+        raise ErroreToolkit("C'è già un render in corso: aspetta che finisca.")
+    id_lotto = time.strftime("%Y%m%d-%H%M%S")
+    cartella = os.path.join(CARTELLA_PROVE, "misure_audio", id_lotto)
+    os.makedirs(cartella, exist_ok=True)
+    voci = ({"mix": None} if includi_mix else {}) | dict(gruppi)
+    lotto = {"timeline": nome_orig, "cartella": cartella, "avvio": time.time(), "voci": {}, "copie": []}
+    try:
+        for g, tracce in voci.items():
+            nome = f"{PREFISSO}{g}_{id_lotto}"
+            _copia_per_misura(p, originale, nome, tracce)
+            p.SetCurrentTimeline(originale)
+            lotto["copie"].append(nome)
+            lotto["voci"][g] = {"tracce": tracce, "copia": nome, "job": None}
+        primo = _avvia_prossimo(p, lotto)
+    except Exception:
+        p.DeleteAllRenderJobs()
+        _cancella_copie(p, lotto["copie"], nome_orig)
+        raise
+    lotti = _leggi_lotti()
+    lotti[id_lotto] = lotto
+    _scrivi_lotti(lotti)
+    return {"esito": "in_corso", "id_lotto": id_lotto, "gruppi": list(voci), "in_render": primo,
+            "nota": "Copie temporanee con video spento: la timeline di Diego non si tocca. Un render alla volta.",
+            "prossimo_passo": "stato_misure_tracce(id_lotto) ogni 1-2 minuti; non avviare altri render"}
+
+
+def stato_misure_tracce(id_lotto: str) -> dict:
+    """Avanza il lotto: render finito -> misura ffmpeg -> prossimo render. Alla fine registra le misure nel
+    cancello audio, cancella copie e job, suggerisce il Limiter del Bus 1 dal mix."""
+    lotti = _leggi_lotti()
+    lotto = lotti.get(id_lotto)
+    if not lotto:
+        raise ErroreToolkit(f"Lotto {id_lotto} non avviato da misura_tracce_audio.")
+    p = progetto()
+    for g, v in lotto["voci"].items():
+        if v.get("job") is None or "misura" in v or v.get("errore"):
+            continue
+        st = p.GetRenderJobStatus(v["job"]) or {}
+        if st.get("JobStatus") in ("Rendering", "Ready") or p.IsRenderingInProgress():
+            fatti = sum(1 for x in lotto["voci"].values() if "misura" in x)
+            _scrivi_lotti(lotti)
+            return {"esito": "in_corso", "in_render": g, "percentuale": st.get("CompletionPercentage"),
+                    "fatti": fatti, "totale": len(lotto["voci"]), "trascorsi_s": round(time.time() - lotto["avvio"])}
+        if st.get("JobStatus") != "Complete":
+            v["errore"] = f"render {st.get('JobStatus')}"
+        else:
+            cand = sorted(f for f in os.listdir(lotto["cartella"]) if f.startswith(g + "."))
+            if not cand:
+                v["errore"] = "file del render non trovato"
+            else:
+                f = os.path.join(lotto["cartella"], cand[-1])
+                registra_file(f, "render di misura audio")
+                try:
+                    v["misura"] = {**audio.misura_loudness(f), "file": f,
+                                   "render_s": round((st.get("TimeTakenToRenderInMs") or 0) / 1000, 1)}
+                except ErroreToolkit as e:
+                    v["errore"] = str(e)
+        try:
+            p.DeleteRenderJob(v["job"])
+        except Exception:  # noqa: BLE001
+            pass
+    prossimo = _avvia_prossimo(p, lotto)
+    if prossimo:
+        lotti[id_lotto] = lotto
+        _scrivi_lotti(lotti)
+        return {"esito": "in_corso", "in_render": prossimo,
+                "fatti": sum(1 for x in lotto["voci"].values() if "misura" in x), "totale": len(lotto["voci"]),
+                "trascorsi_s": round(time.time() - lotto["avvio"])}
+    misure = {g: v["misura"] for g, v in lotto["voci"].items() if "misura" in v}
+    falliti = {g: v["errore"] for g, v in lotto["voci"].items() if v.get("errore")}
+    rimaste = _cancella_copie(p, lotto["copie"], lotto["timeline"])
+    registrato = None
+    if "voce" in misure:
+        registrato = registra_misure_audio(
+            voce_lufs=misure["voce"]["lufs_integrati"],
+            musica_lufs=misure.get("musica", {}).get("lufs_integrati"),
+            sfx_lufs=misure.get("sfx", {}).get("lufs_integrati"),
+            fonte=f"misura_tracce_audio {id_lotto} (render su copie, ffmpeg ebur128)",
+            voce_pulita=True)
+        registrato["nota"] = ("voce_pulita=True presunto: Voice Isolation/Audio Assistant vanno comunque "
+                              "verificati in Fairlight se non sono stati fatti")
+    lotti.pop(id_lotto, None)
+    _scrivi_lotti(lotti)
+    out = {"esito": "ok" if not falliti and not rimaste else "da_guardare",
+           "misure": misure, "falliti": falliti, "durata_totale_s": round(time.time() - lotto["avvio"]),
+           "copie_non_cancellate": rimaste, "registrato_nel_cancello_audio": registrato}
+    if "mix" in misure:
+        out["suggerimento_master"] = suggerisci_limiter(misure["mix"])
+    return out
+
+
+def suggerisci_limiter(misura_mix: dict, obiettivo_lufs: float | None = None,
+                       true_peak_max: float | None = None) -> dict:
+    """29 nov 2026 (REEL 019): il master si è fatto a mano col Limiter Fairlight sul Bus 1 (l'API non arriva
+    agli effetti dei bus). Da una misura del mix: quanto Input Gain serve e che Ceiling mettere.
+    REEL 019: mix -15,2 LUFS / -1,9 dBTP -> Input Gain +1,3 dB, Ceiling -1,0 -> -13,9 LUFS / -1,2 dBTP."""
+    from .regole import regole
+    a = regole()["audio"]
+    obiettivo = a["lufs_obiettivo"] if obiettivo_lufs is None else obiettivo_lufs
+    tetto = a["true_peak_max"] if true_peak_max is None else true_peak_max
+    l, tp = misura_mix.get("lufs_integrati"), misura_mix.get("true_peak_dbtp")
+    if l is None:
+        raise ErroreToolkit("Manca il loudness del mix.")
+    guadagno = round(obiettivo - l, 1)
+    picco_atteso = None if tp is None else round(tp + guadagno, 1)
+    lavoro = None if picco_atteso is None else max(0.0, round(picco_atteso - tetto, 1))
+    return {"input_gain_db": guadagno, "ceiling_dbtp": tetto, "soft": True,
+            "riduzione_attesa_sui_picchi_db": lavoro,
+            "dove": "Fairlight > Bus 1 (Main) > Effects > Limiter (Input Gain, Ceiling, Soft)",
+            "nota": ("Se la riduzione attesa supera 3 dB il limiter schiaccia: meglio alzare voce/musica nel mix "
+                     "prima del master." if lavoro and lavoro > 3 else
+                     "Dopo il master: render di controllo e misura_loudness sul file (numeri veri).")}
