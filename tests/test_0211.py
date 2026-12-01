@@ -157,3 +157,16 @@ def test_cloud_battute_parti_numpy():
     logit[[10, 11, 50]] = [2.0, 2.0, 1.0]
     p = bt.picchi(logit)
     assert list(bt.deduplica(p)) == [10.5, 50.0]
+
+
+def test_cloud_allineatore_onnx_trellis():
+    ap = _carica("allinea_parole")
+    # 3 token (1,2,3) in 9 frame: emissione netta, blank=0 tra un token e l'altro
+    T, V = 9, 4
+    em = np.full((T, V), -10.0)
+    for t, v in enumerate([0, 1, 1, 0, 2, 0, 0, 3, 0]):
+        em[t, v] = 0.0
+    tok = [1, 2, 3]
+    path = ap._backtrack(ap._trellis(em, tok), em, tok)
+    segs = ap._merge_repeats(path)
+    assert [s[0] for s in segs] == [1, 4, 7]

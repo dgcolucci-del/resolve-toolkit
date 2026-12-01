@@ -377,7 +377,11 @@ def istruzioni_cloud() -> dict:
     """Cosa deve fare Claude nel suo cloud per WhisperX e Beat This! (il Mac Intel non può installare torch).
     Il cloud si azzera a ogni chat: installazione da rifare (pochi minuti)."""
     return {
-        "perche": "torch, WhisperX e onnxruntime non si installano sul Mac Intel con Python 3.14: girano nel cloud.",
+        "perche": "torch, WhisperX e onnxruntime non si installano sul Mac Intel con Python 3.14.",
+        "dal_1_dic_2026": ("Usare il Linux del Mac (device_bash): in 'Progetti Video 2026/vendor/ml' ci sono venv con "
+                           "onnxruntime, battute.py, allinea_parole.py e i modelli ONNX (allinea_parole.py --onnx "
+                           "modelli/w2v_it.onnx; BEAT_THIS_MODELLI=modelli/beat_this; HOME=vendor/ml/home). "
+                           "Restano installati: il cloud serve solo se manca qualcosa. Vedi cloud/README.md."),
         "installazione": "bash cloud/installa.sh  (dal repository dgcolucci-del/resolve-toolkit)",
         "battute": ["device_stage_files del brano", "python cloud/battute.py BRANO.wav --bpm-artlist N -o battute.json",
                     "device_commit_files del json in <reel>/_claude/", "analizza_brano(file, bpm_artlist, battiti_json)"],

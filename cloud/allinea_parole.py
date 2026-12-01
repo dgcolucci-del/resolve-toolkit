@@ -91,6 +91,121 @@ def interpola(parole: list[dict], durata_s: float) -> None:
         i = j
 
 
+# ---------------------------------------------------------------- motore ONNX (niente torch)
+# Stesso algoritmo di WhisperX 3.8.6 (alignment.py: pulizia del testo, colonna "jolly" per i caratteri fuori
+# vocabolario, get_trellis, backtrack, merge_repeats, parola = primo/ultimo carattere agganciato), con il modello
+# wav2vec2 italiano esportato in ONNX. Serve per il Linux dentro il Mac di Diego: lì torch non si installa
+# (lo spazio temporaneo è di 3 GB e i file su Tokiro non si possono sostituire), onnxruntime sì.
+def _trellis(em: np.ndarray, tok: list[int], blank: int = 0) -> np.ndarray:
+    T, N = em.shape[0], len(tok)
+    tr = np.empty((T + 1, N + 1), dtype=np.float64)
+    tr[0, 0] = 0
+    tr[1:, 0] = np.cumsum(em[:, blank])
+    tr[0, -N:] = -np.inf
+    tr[-N:, 0] = np.inf
+    tk = np.asarray(tok)
+    for t in range(T):
+        tr[t + 1, 1:] = np.maximum(tr[t, 1:] + em[t, blank], tr[t, :-1] + em[t, tk])
+    return tr
+
+
+def _backtrack(tr: np.ndarray, em: np.ndarray, tok: list[int], blank: int = 0):
+    j = tr.shape[1] - 1
+    t_start = int(np.argmax(tr[:, j]))
+    path = []
+    for t in range(t_start, 0, -1):
+        stayed = tr[t - 1, j] + em[t - 1, blank]
+        changed = tr[t - 1, j - 1] + em[t - 1, tok[j - 1]]
+        prob = float(np.exp(em[t - 1, tok[j - 1] if changed > stayed else blank]))
+        path.append((j - 1, t - 1, prob))
+        if changed > stayed:
+            j -= 1
+            if j == 0:
+                break
+    else:
+        return None
+    return path[::-1]
+
+
+def _merge_repeats(path):
+    segs, i1 = [], 0
+    while i1 < len(path):
+        i2 = i1
+        while i2 < len(path) and path[i1][0] == path[i2][0]:
+            i2 += 1
+        segs.append((path[i1][1], path[i2 - 1][1] + 1, sum(p[2] for p in path[i1:i2]) / (i2 - i1)))
+        i1 = i2
+    return segs
+
+
+def _log_softmax(x: np.ndarray) -> np.ndarray:
+    m = x.max(axis=-1, keepdims=True)
+    return x - m - np.log(np.exp(x - m).sum(axis=-1, keepdims=True))
+
+
+def allinea_onnx(file: str, segmenti: list[dict], modello_onnx: str, vocab_json: str) -> dict:
+    import onnxruntime as ort
+    audio = leggi_audio(file)
+    durata = len(audio) / SR
+    with open(vocab_json) as f:
+        dizionario = {k.lower(): v for k, v in json.load(f).items()}
+    blank = dizionario.get("<pad>", dizionario.get("[pad]", 0))
+    sess = ort.InferenceSession(modello_onnx, providers=["CPUExecutionProvider"])
+    parole = []
+    for seg in segmenti:
+        testo = seg["text"].strip()
+        t1, t2 = float(seg["start"]), float(seg["end"])
+        pulito, idx = [], []
+        for cdx, ch in enumerate(testo):
+            c = ch.lower().replace(" ", "|")
+            if c in dizionario or c not in (" ", "|"):
+                pulito.append(c)
+                idx.append(cdx)
+        parole_seg = [w for w in testo.split(" ") if w.strip()]
+        onda = audio[int(t1 * SR):int(t2 * SR)]
+        if len(onda) < 400:
+            onda = np.pad(onda, (0, 400 - len(onda)))
+        em = _log_softmax(sess.run(["logits"], {"audio": onda[None].astype(np.float32)})[0][0])
+        if any(c not in dizionario for c in pulito):
+            nb = np.ones(em.shape[1], bool)
+            nb[blank] = False
+            em = np.concatenate([em, em[:, nb].max(axis=1, keepdims=True)], axis=1)
+            jolly = em.shape[1] - 1
+        else:
+            jolly = None
+        tok = [dizionario.get(c, jolly) for c in pulito]
+        path = _backtrack(_trellis(em, tok, blank), em, tok, blank) if tok else None
+        if not path:
+            parole += [{"testo": w, "inizio_s": None, "fine_s": None, "affidabilita": None} for w in parole_seg]
+            continue
+        cs = _merge_repeats(path)
+        ratio = (t2 - t1) / em.shape[0]
+        car = {}
+        for k, cdx in enumerate(idx):
+            a, b, sc = cs[k]
+            car[cdx] = (round(a * ratio + t1, 3), round(b * ratio + t1, 3), sc)
+        # parole: caratteri tra gli spazi del testo originale
+        pos = 0
+        for w in testo.split(" "):
+            if not w.strip():
+                pos += len(w) + 1
+                continue
+            dentro = [car[c] for c in range(pos, pos + len(w)) if c in car]
+            pos += len(w) + 1
+            if dentro:
+                parole.append({"testo": w.strip(), "inizio_s": min(d[0] for d in dentro),
+                               "fine_s": max(d[1] for d in dentro),
+                               "affidabilita": round(float(np.mean([d[2] for d in dentro])), 3)})
+            else:
+                parole.append({"testo": w.strip(), "inizio_s": None, "fine_s": None, "affidabilita": None})
+    interpola(parole, durata)
+    return {"metodo": "whisperx_wav2vec2", "motore": "onnx", "lingua": "it",
+            "modello_allineamento": os.path.basename(modello_onnx), "file": os.path.basename(file),
+            "durata_s": round(durata, 3), "parole": parole,
+            "parole_interpolate": [p["testo"] for p in parole if p["affidabilita"] is None],
+            "parole_deboli": [p["testo"] for p in parole if p["affidabilita"] is not None and p["affidabilita"] < 0.3]}
+
+
 def allinea(file: str, segmenti: list[dict], lingua: str = "it", dispositivo: str = "cpu", modello_nome: str = "") -> dict:
     import whisperx
     import whisperx.alignment as wa
@@ -132,11 +247,16 @@ def main(argv=None) -> int:
     g.add_argument("--testo", help="testo della clip, tutto in una riga")
     ap.add_argument("--lingua", default="it")
     ap.add_argument("--modello", default="", help="modello wav2vec2 HuggingFace (predefinito per l'italiano: jonatasgrosman)")
+    ap.add_argument("--onnx", default="", help="modello wav2vec2 in ONNX: allinea senza torch (Linux del Mac)")
+    ap.add_argument("--vocab", default="", help="vocab.json del modello ONNX (predefinito: accanto al modello)")
     ap.add_argument("-o", "--uscita", default="")
     a = ap.parse_args(argv)
     durata = len(leggi_audio(a.file)) / SR
     segmenti = segmenti_da_json(a.json, durata) if a.json else [{"text": a.testo, "start": 0.0, "end": durata}]
-    res = allinea(a.file, segmenti, a.lingua, modello_nome=a.modello)
+    if a.onnx:
+        res = allinea_onnx(a.file, segmenti, a.onnx, a.vocab or os.path.join(os.path.dirname(a.onnx), "vocab.json"))
+    else:
+        res = allinea(a.file, segmenti, a.lingua, modello_nome=a.modello)
     uscita = a.uscita or os.path.splitext(a.file)[0] + ".allineamento.json"
     with open(uscita, "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=1)

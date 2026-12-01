@@ -26,7 +26,7 @@ import numpy as np
 REPO = "musetric/beat-this-onnx"
 REVISIONE = "25308706dda545c0d5950065bb0604ad71bcf1f5"
 SHA_ONNX = "1337dc6c21257ed6b803418efc320df42b5d8eb296ef16648ef60457cd4b9e55"
-CARTELLA_MODELLO = os.path.expanduser("~/.cache/beat_this_onnx")
+CARTELLA_MODELLO = os.environ.get("BEAT_THIS_MODELLI") or os.path.expanduser("~/.cache/beat_this_onnx")
 
 SR, N_FFT, HOP, FPS = 22050, 1024, 441, 50.0
 CHUNK, BORDO = 1500, 6
