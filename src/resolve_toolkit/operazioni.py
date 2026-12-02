@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 
 from . import audio, calibrazione
@@ -482,21 +483,40 @@ CARTELLA_PROVE = os.path.expanduser("~/Library/Application Support/ResolveToolki
 
 
 CARTELLE_MEDIA = {"video", "girato", "raw", "clip", "b-roll", "broll", "audio", "footage"}
+# 0.2.12 (2 dic 2026, REEL 020 Prato Pescheria): la timeline finale usava SHOT/REEL020_PINGPONG_SHOT_v2.mov,
+# "shot" non era tra le cartelle media e il master è finito in REEL 020/SHOT invece che in REEL 020.
+CARTELLE_LAVORO = CARTELLE_MEDIA | {"shot", "shots", "grafiche", "export", "render", "sfx", "musica", "_claude"}
+_RE_REEL = re.compile(r"^reel[\s_-]*\d", re.IGNORECASE)
+
+
+def radice_reel_da_file(percorso: str) -> str:
+    """Cartella del reel che contiene il file: la prima cartella antenata che si chiama "REEL ..." (max 4 livelli);
+    altrimenti la cartella del file, risalendo di uno se è una cartella di lavoro (video, SHOT, GRAFICHE, ...)."""
+    cartella = os.path.dirname(os.path.abspath(percorso))
+    c = cartella
+    for _ in range(4):
+        if _RE_REEL.match(os.path.basename(c)):
+            return c
+        su = os.path.dirname(c)
+        if su == c:
+            break
+        c = su
+    while os.path.basename(cartella).lower() in CARTELLE_LAVORO:
+        cartella = os.path.dirname(cartella)
+    return cartella
 
 
 def cartella_claude_progetto(nome_timeline: str | None = None) -> str:
-    """<cartella del progetto>/_claude, ricavata dal primo file video della timeline
-    (es. .../05. ESOSOMI/video/C5493.MP4 -> .../05. ESOSOMI/_claude). Vuota se non si ricava."""
+    """<cartella del reel>/_claude, ricavata dal primo file video della timeline
+    (es. .../05. ESOSOMI/video/C5493.MP4 -> .../05. ESOSOMI/_claude,
+    .../REEL 020/SHOT/REEL020_PINGPONG_SHOT_v2.mov -> .../REEL 020/_claude). Vuota se non si ricava."""
     t = trova_timeline(nome_timeline)
     for tr in range(1, (t.GetTrackCount("video") or 0) + 1):
         for it in t.GetItemListInTrack("video", tr) or []:
             mpi = it.GetMediaPoolItem()
             f = mpi.GetClipProperty("File Path") if mpi else ""
             if f and os.path.isabs(f):
-                cartella = os.path.dirname(f)
-                if os.path.basename(cartella).lower() in CARTELLE_MEDIA:
-                    cartella = os.path.dirname(cartella)
-                return os.path.join(cartella, "_claude")
+                return os.path.join(radice_reel_da_file(f), "_claude")
     return ""
 
 

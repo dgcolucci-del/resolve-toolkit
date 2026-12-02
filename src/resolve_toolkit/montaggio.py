@@ -480,13 +480,8 @@ def _leggi_trascrizione(base, file_audio: str = ""):
 def cartella_trascrizioni(file_audio: str) -> str:
     """29 nov 2026 (REEL 019): i .trascrizione.json/.stato finivano accanto al girato (video/, anche REEL 014)
     e la pulizia di _claude non li trovava. Ora in <reel>/_claude/trascrizioni (reel = cartella sopra video/)."""
-    from .operazioni import CARTELLE_MEDIA
-    cartella = os.path.dirname(os.path.abspath(file_audio))
-    if os.path.basename(cartella).lower() in CARTELLE_MEDIA:
-        cartella = os.path.dirname(cartella)
-    elif os.path.basename(cartella) == "_claude":
-        cartella = os.path.dirname(cartella)
-    return os.path.join(cartella, "_claude", "trascrizioni")
+    from .operazioni import radice_reel_da_file
+    return os.path.join(radice_reel_da_file(file_audio), "_claude", "trascrizioni")
 
 
 def _base_trascrizione(file_audio: str) -> str:
@@ -513,14 +508,117 @@ def _scrivi_coda(coda: list[dict]) -> None:
         json.dump(coda, f)
 
 
+def _file_log(nome: str) -> str:
+    from .lavoro import CARTELLA
+    os.makedirs(CARTELLA, exist_ok=True)
+    return os.path.join(CARTELLA, nome)
+
+
+def _annota_scartate(voci: list[str]) -> None:
+    with open(_file_log("trascrizioni_scartate.log"), "a") as f:
+        for v in voci:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {v}\n")
+
+
+def _annota_gpu_sospetta(file_audio: str, motivo: str, testo: str) -> None:
+    """0.2.12: perché il testo della GPU (whisper.cpp con Metal sulla Radeon) viene scartato e rifatto su CPU."""
+    with open(_file_log("whisper_gpu_sospette.log"), "a") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {file_audio}\n  motivo: {motivo}\n"
+                f"  inizio testo: {testo[:200]!r}\n")
+
+
+def ultime_scartate(n: int = 20) -> list[str]:
+    try:
+        with open(_file_log("trascrizioni_scartate.log")) as f:
+            return [r.rstrip("\n") for r in f.readlines()[-n:]]
+    except OSError:
+        return []
+
+
+def stato_trascrizioni() -> dict:
+    """Coda delle trascrizioni com'è adesso (dopo aver tolto finite, vecchie e bloccate)."""
+    coda = _avanza_coda()
+    corrente = _in_esecuzione(coda)
+    return {"esito": "ok",
+            "in_corso": ({"file": corrente["file"], "trascorsi_s": round(time.time() - corrente.get("avvio", time.time())),
+                          "gpu": corrente.get("gpu")} if corrente else None),
+            "in_attesa": [x["file"] for x in coda if not x.get("pid")],
+            "con_errore": [x["file"] for x in coda if x.get("errore")],
+            "scartate_di_recente": ultime_scartate(10)}
+
+
+def annulla_trascrizioni(solo_cartella: str = "") -> dict:
+    """Ferma la trascrizione in corso e svuota la coda (o solo le voci di file sotto solo_cartella).
+    Non cancella nessun file: i .trascrizione.json già scritti restano dove sono."""
+    coda = _leggi_coda()
+    via, resta = [], []
+    for v in coda:
+        if solo_cartella and not os.path.abspath(v["file"]).startswith(os.path.abspath(solo_cartella)):
+            resta.append(v)
+            continue
+        if v.get("pid") and _vivo(v["pid"]):
+            _ferma(v["pid"])
+        if v.get("pid") and os.path.exists(v["base"] + ".gpu") and not os.path.exists(v["base"] + ".json"):
+            try:
+                os.remove(v["base"] + ".gpu")
+            except OSError:
+                pass
+        via.append(os.path.basename(v["file"]))
+    _scrivi_coda(resta)
+    if via:
+        _annota_scartate([f"{x} (annullata)" for x in via])
+    return {"esito": "ok", "annullate": via, "rimaste": [x["file"] for x in resta]}
+
+
 def _vivo(pid) -> bool:
+    """0.2.12 (2 dic 2026): whisper finito restava "zombie" (figlio del server mai raccolto) e os.kill(pid, 0)
+    lo dava per vivo: la coda è rimasta ferma su C7618 di Anna Lanzo con 6 trascrizioni dietro. Ora il figlio
+    finito viene raccolto con waitpid; se non è nostro figlio (server riavviato) si guarda lo stato con ps."""
     if not pid:
         return False
     try:
-        os.kill(pid, 0)
-        return True
+        finito, _ = os.waitpid(pid, os.WNOHANG)
+        return finito == 0
+    except ChildProcessError:
+        pass  # non è figlio di questo server
     except OSError:
         return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        stato = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+                               timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return bool(stato) and not stato.startswith("Z")
+
+
+SCADENZA_ATTESA_S = 6 * 3600   # una trascrizione in attesa da più di 6 ore è di una sessione vecchia
+MINIMO_CORSA_S = 30 * 60       # una che gira da più di max(30 min, 5 × stima) è bloccata
+
+
+def _ferma(pid) -> None:
+    if not pid or pid == os.getpid():
+        return  # mai fermare il server stesso
+    try:
+        if os.getpgid(pid) == os.getpgid(0):
+            os.kill(pid, 15)
+            return
+    except OSError:
+        return
+    try:
+        os.killpg(pid, 15)
+    except OSError:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except OSError:
+        pass
 
 
 def _in_esecuzione(coda: list[dict]) -> dict | None:
@@ -570,15 +668,29 @@ def _avanza_coda(lingua: str = "it", modello: str = "") -> list[dict]:
     29 nov 2026 (REEL 019): 7 trascrizioni lanciate insieme giravano tutte insieme su CPU; una stimata 23 s
     ci ha messo più di 4 minuti senza dire che era in coda. Ora ne gira UNA alla volta."""
     coda = _leggi_coda()
-    tenute = []
+    tenute, scartate = [], []
+    ora = time.time()
     for v in coda:
-        finita = os.path.exists(v["base"] + ".json") and (not v.get("pid") or not _vivo(v["pid"]))
-        if finita:
+        vivo = bool(v.get("pid")) and _vivo(v["pid"])
+        js = v["base"] + ".json"
+        scritto_dopo_avvio = os.path.exists(js) and os.path.getmtime(js) >= v.get("avvio", 0) - 1
+        if os.path.exists(js) and (not v.get("pid") or not vivo or scritto_dopo_avvio):
+            if vivo:
+                _ferma(v["pid"])
             continue
-        if v.get("pid") and not _vivo(v["pid"]):
+        if not v.get("pid") and ora - v.get("messa_in_coda", ora) > SCADENZA_ATTESA_S:
+            scartate.append(os.path.basename(v["file"]) + " (in attesa da una sessione vecchia)")
+            continue
+        if vivo and v.get("avvio") and ora - v["avvio"] > max(MINIMO_CORSA_S, 5 * (v.get("stima_s") or 0)):
+            _ferma(v["pid"])
+            scartate.append(os.path.basename(v["file"]) + " (bloccata, fermata)")
+            continue
+        if v.get("pid") and not vivo:
             v["errore"] = True
         tenute.append(v)
     coda = tenute
+    if scartate:
+        _annota_scartate(scartate)
     if not _in_esecuzione(coda):
         for v in coda:
             if not v.get("pid") and not v.get("errore"):
@@ -606,6 +718,7 @@ def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
                 r = _leggi_trascrizione(b, file_audio)
                 if r["esito"] == "sospetto" and os.path.exists(b + ".gpu"):
                     # uscita strana con la GPU: si rifà su CPU, la vecchia resta come .gpu_sospetta.json
+                    _annota_gpu_sospetta(file_audio, r.get("motivo", ""), r.get("testo", ""))
                     os.replace(b + ".json", b + ".gpu_sospetta.json")
                     os.remove(b + ".gpu")
                     coda = _leggi_coda()
@@ -614,6 +727,8 @@ def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
                     _scrivi_coda(coda)
                     _avanza_coda(lingua, modello)
                     return {"esito": "in_corso", "motivo": "con la GPU è uscito un testo sospetto: la rifaccio su CPU",
+                            "perche_sospetto": r.get("motivo", ""),
+                            "log": _file_log("whisper_gpu_sospette.log"),
                             "prossimo_passo": "richiama trascrivi con lo stesso file tra 30-60 s"}
                 if os.path.exists(b + ".gpu"):
                     os.remove(b + ".gpu")
@@ -644,7 +759,9 @@ def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
     corrente = _in_esecuzione(coda)
     return {"esito": "in_coda", "posizione": pos,
             "in_corso_ora": os.path.basename(corrente["file"]) if corrente else None,
-            "prossimo_passo": "le trascrizioni girano una alla volta: richiama trascrivi con lo stesso file tra 30-60 s"}
+            "davanti": [os.path.basename(x["file"]) for x in attesa[:max(0, pos - 1)]],
+            "prossimo_passo": "le trascrizioni girano una alla volta: richiama trascrivi con lo stesso file tra 30-60 s. "
+                              "Se davanti ci sono file di altri reel: stato_trascrizioni / annulla_trascrizioni."}
 
 
 # ---------------------------------------------------------------- tempi parola da WhisperX (cloud)

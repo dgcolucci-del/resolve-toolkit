@@ -6,6 +6,7 @@ motivo in italiano: Claude deve riportarlo a Diego, non aggirarlo.
 from __future__ import annotations
 
 import functools
+import os
 import traceback
 
 try:  # mcp 2.x
@@ -403,8 +404,35 @@ def trascrivi(file_audio: str, lingua: str = "it") -> dict:
     mettere in coda più clip una dopo l'altra. Tempi agganciati all'audio vero (attacco della prima frase,
     attacchi dopo le pause, stacchi). Risultato in <reel>/_claude/trascrizioni. Da far rileggere a Diego.
     Usa la GPU (whisper.cpp con Metal in ~/whisper.cpp, dal 30 nov 2026) se c'è; se il testo esce sospetto
-    lo rifà da solo su CPU. Per tempi precisi al frame: tempi_parole_allineati."""
+    lo rifà da solo su CPU (il motivo finisce in whisper_gpu_sospette.log). Lavori in attesa da più di 6 ore o
+    bloccati vengono scartati da soli. Per tempi precisi al frame: tempi_parole_allineati."""
     return montaggio.trascrivi(file_audio, lingua)
+
+
+@comando
+def stato_trascrizioni() -> dict:
+    """Coda delle trascrizioni sul Mac: quella in corso, quelle in attesa, errori e scartate di recente."""
+    return montaggio.stato_trascrizioni()
+
+
+@comando
+def annulla_trascrizioni(solo_cartella: str = "") -> dict:
+    """Ferma la trascrizione in corso e svuota la coda (solo_cartella: solo i file sotto quella cartella).
+    Non cancella file. Da usare quando davanti ci sono trascrizioni di altri reel."""
+    return montaggio.annulla_trascrizioni(solo_cartella)
+
+
+@comando
+def versione_toolkit() -> dict:
+    """Versione del Resolve Toolkit installato e di Resolve."""
+    from . import __version__
+    r = {"esito": "ok", "toolkit": __version__, "file": os.path.dirname(os.path.abspath(__file__))}
+    try:
+        from .connessione import resolve
+        r["resolve"] = resolve().GetVersionString()
+    except Exception as e:  # Resolve chiuso: la versione del Toolkit si dà lo stesso
+        r["resolve"] = f"non raggiungibile ({type(e).__name__})"
+    return r
 
 
 @comando
