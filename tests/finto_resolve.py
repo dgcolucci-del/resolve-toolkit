@@ -197,6 +197,12 @@ class FintoMediaPool:
         for info in infos:
             rec = info["recordFrame"] if self.record_assoluto else t.inizio + info["recordFrame"]
             durata = info["endFrame"] - info["startFrame"] + (0 if self.end_escluso else 1)
+            try:  # girato a fps diversi dalla timeline: Resolve riscala la durata (4 dic 2026, 25p su 30)
+                fc = float(info["mediaPoolItem"].GetClipProperty("FPS") or 0)
+                if fc and abs(float(t.fps) - fc) > 0.01:
+                    durata = round(durata * float(t.fps) / fc)
+            except (TypeError, ValueError):
+                pass
             tipi = {1: ["video"], 2: ["audio"]}.get(info.get("mediaType"), ["video", "audio"])
             for tipo in tipi:
                 it = FintoItem(info["mediaPoolItem"].GetName(), rec, rec + durata, info["startFrame"], info["mediaPoolItem"])

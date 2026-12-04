@@ -171,3 +171,18 @@ def test_inserisci_clip_su_traccia_che_non_esiste(ambiente):
     out = operazioni.inserisci_clip(fotografia()["impronta"], "SOTTOTITOLI_C_v2.mov", 0, 1375, 4, 0)
     assert out["esito"] == "ok" and out["durata"] == 1375
     assert len(t.tracce["video"]) == 4 and out["tracce_aggiunte"] == ["video 2", "video 3", "video 4"]
+
+
+def test_inserisci_clip_25p_su_timeline_30(ambiente, tmp_path):
+    """4 dic 2026 (Tessa): girato 25p su timeline a 30 fps. Durata riscalata, nessuna calibrazione toccata."""
+    r, t = ambiente()
+    t.fps = 30
+    mpi = FintoMPI("C7927.MP4", fps="25")
+    r.p.radice.clip.append(mpi)
+    prima = calibrazione.leggi()
+    out = operazioni.inserisci_clip(fotografia()["impronta"], "C7927.MP4", 12, 81, 2, 0, tipo="video")
+    assert out["esito"] == "ok" and out["durata"] == round(69 * 30 / 25)
+    assert out["calibrazione_corretta"] is None and calibrazione.leggi() == prima
+    # clip cortissima: lo scarto di arrotondamento non deve diventare calibrazione
+    out = operazioni.inserisci_clip(fotografia()["impronta"], "C7927.MP4", 0, 5, 2, 200, tipo="video")
+    assert out["esito"] == "ok" and calibrazione.leggi() == prima

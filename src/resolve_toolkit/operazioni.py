@@ -113,6 +113,17 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
     inizio_tl = t.GetStartFrame()
     atteso_inizio = inizio_tl + posizione
     attesa_durata = fine_sorgente - inizio_sorgente
+    # 4 dic 2026 (Tessa Chiesa degli Angeli): timeline a 30 fps con girato a 25p. La durata in timeline è
+    # quella sorgente riscalata; con fps diversi lo scarto di 1 frame è arrotondamento, MAI calibrazione.
+    fps_diversi = False
+    try:
+        fps_tl = float(t.GetSetting("timelineFrameRate") or 0)
+        fps_clip = float(str(mpi.GetClipProperty("FPS") or "0").strip() or 0)
+    except (ValueError, TypeError):
+        fps_tl = fps_clip = 0.0
+    if fps_tl and fps_clip and abs(fps_tl - fps_clip) > 0.01:
+        fps_diversi = True
+        attesa_durata = round((fine_sorgente - inizio_sorgente) * fps_tl / fps_clip)
     media_type = {"video": 1, "audio": 2}.get(tipo)
     # 4 dic 2026 (TruccaBimbi): overlay su V4 con solo 3 tracce video -> Resolve ha restituito un item vuoto e
     # il comando è morto con un TypeError. Le tracce mancanti si aggiungono vuote prima di inserire.
@@ -171,6 +182,8 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
     correzioni = {}
     if inizio_reale != atteso_inizio and abs(inizio_reale - atteso_inizio) == inizio_tl:
         correzioni["record_frame_assoluto"] = not conv["record_frame_assoluto"]
+    if fps_diversi and abs(durata_reale - attesa_durata) <= 1:
+        attesa_durata = durata_reale  # arrotondamento del cambio di fps, non un errore di convenzione
     if durata_reale != attesa_durata and abs(durata_reale - attesa_durata) == 1:
         correzioni["end_frame_escluso"] = not conv["end_frame_escluso"]
 
