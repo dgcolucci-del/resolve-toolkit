@@ -84,41 +84,59 @@ def _cancella_copie(p, nomi: list[str], originale_nome: str) -> list[str]:
     return rimaste
 
 
-def _avvia_prossimo(p, lotto: dict) -> str | None:
-    """Un render alla volta (17 nov 2026: con job vecchi in coda StartRendering resta "Ready"): la copia del
-    prossimo gruppo diventa corrente, job nuovo, partenza, poi si torna sulla timeline di Diego."""
+def _avvia_tutti(p, lotto: dict) -> list[str]:
+    """4 dic 2026 (reel TruccaBimbi): un render per volta, avviato solo quando qualcuno chiamava
+    stato_misure_tracce, ha fatto durare 9 e 20 minuti due misure da 4 render di 12 s ciascuno.
+    Ora tutti i job (uno per copia) entrano in coda insieme e partono con UN solo StartRendering:
+    Resolve li esegue in fila da solo. Coda svuotata prima (17 nov 2026: con job vecchi resta "Ready")."""
     from .operazioni import _apri_pagina_edit
-    for g, v in lotto["voci"].items():
-        if v.get("job") is None and not v.get("errore"):
-            copia = trova_timeline(v["copia"])
-            _apri_pagina_edit(forza=True)
-            p.DeleteAllRenderJobs()
-            p.SetCurrentTimeline(copia)
-            try:
-                if not p.SetCurrentRenderFormatAndCodec("mov", "H264"):
-                    raise ErroreToolkit("Formato mov/H264 rifiutato per la misura.")
-                ok = p.SetRenderSettings({"TargetDir": lotto["cartella"], "CustomName": g, "SelectAllFrames": True,
-                                          "ExportVideo": True, "ExportAudio": True, "AudioCodec": "lpcm",
-                                          "VideoQuality": 1000, "FormatWidth": 270, "FormatHeight": 480})
-                if not ok:
-                    raise ErroreToolkit("Impostazioni di render rifiutate per la misura.")
-                job = p.AddRenderJob()
-                if not job:
-                    raise ErroreToolkit(f"Job di misura non creato per '{g}'.")
-                partito = p.StartRendering([job])
-                if not partito:
-                    time.sleep(1.5)
-                    partito = p.StartRendering([job])
-                if not partito:
-                    raise ErroreToolkit("Il render di misura non parte. Non premere Render nella coda: avvisa Diego.")
-                v["job"], v["avvio"] = job, time.time()
-                return g
-            finally:
-                try:
-                    p.SetCurrentTimeline(trova_timeline(lotto["timeline"]))
-                except ErroreToolkit:
-                    pass
-    return None
+    _apri_pagina_edit(forza=True)
+    p.DeleteAllRenderJobs()
+    jobs = []
+    try:
+        for g, v in lotto["voci"].items():
+            if v.get("job") is not None or v.get("errore"):
+                continue
+            p.SetCurrentTimeline(trova_timeline(v["copia"]))
+            if not p.SetCurrentRenderFormatAndCodec("mov", "H264"):
+                raise ErroreToolkit("Formato mov/H264 rifiutato per la misura.")
+            ok = p.SetRenderSettings({"TargetDir": lotto["cartella"], "CustomName": g, "SelectAllFrames": True,
+                                      "ExportVideo": True, "ExportAudio": True, "AudioCodec": "lpcm",
+                                      "VideoQuality": 1000, "FormatWidth": 270, "FormatHeight": 480})
+            if not ok:
+                raise ErroreToolkit("Impostazioni di render rifiutate per la misura.")
+            job = p.AddRenderJob()
+            if not job:
+                raise ErroreToolkit(f"Job di misura non creato per '{g}'.")
+            v["job"] = job
+            jobs.append(job)
+    finally:
+        try:
+            p.SetCurrentTimeline(trova_timeline(lotto["timeline"]))
+        except ErroreToolkit:
+            pass
+    if jobs:
+        partito = p.StartRendering(jobs)
+        if not partito:
+            time.sleep(1.5)
+            partito = p.StartRendering(jobs)
+        if not partito:
+            raise ErroreToolkit("I render di misura non partono. Non premere Render nella coda: avvisa Diego.")
+        adesso = time.time()
+        for v in lotto["voci"].values():
+            if v.get("job") in jobs:
+                v["avvio"] = adesso
+    return [g for g, v in lotto["voci"].items() if v.get("job") in jobs]
+
+
+def _aspetta_render(p, secondi: float) -> bool:
+    """Aspetta la fine della coda per al massimo `secondi` (le chiamate MCP vanno chiuse entro ~55 s)."""
+    fine = time.time() + secondi
+    while time.time() < fine:
+        if not p.IsRenderingInProgress():
+            return True
+        time.sleep(2)
+    return not p.IsRenderingInProgress()
 
 
 def misura_tracce_audio(gruppi: dict[str, list[int]], nome_timeline: str | None = None,
@@ -152,7 +170,7 @@ def misura_tracce_audio(gruppi: dict[str, list[int]], nome_timeline: str | None 
             p.SetCurrentTimeline(originale)
             lotto["copie"].append(nome)
             lotto["voci"][g] = {"tracce": tracce, "copia": nome, "job": None}
-        primo = _avvia_prossimo(p, lotto)
+        avviati = _avvia_tutti(p, lotto)
     except Exception:
         p.DeleteAllRenderJobs()
         _cancella_copie(p, lotto["copie"], nome_orig)
@@ -160,9 +178,11 @@ def misura_tracce_audio(gruppi: dict[str, list[int]], nome_timeline: str | None 
     lotti = _leggi_lotti()
     lotti[id_lotto] = lotto
     _scrivi_lotti(lotti)
-    return {"esito": "in_corso", "id_lotto": id_lotto, "gruppi": list(voci), "in_render": primo,
-            "nota": "Copie temporanee con video spento: la timeline di Diego non si tocca. Un render alla volta.",
-            "prossimo_passo": "stato_misure_tracce(id_lotto) ogni 1-2 minuti; non avviare altri render"}
+    if _aspetta_render(p, 50):
+        return stato_misure_tracce(id_lotto)
+    return {"esito": "in_corso", "id_lotto": id_lotto, "gruppi": list(voci), "in_render": avviati,
+            "nota": "Copie temporanee con video spento: la timeline di Diego non si tocca. Tutti i render in coda insieme.",
+            "prossimo_passo": "stato_misure_tracce(id_lotto) tra 20-30 s (aspetta da solo fino a 50 s)"}
 
 
 def stato_misure_tracce(id_lotto: str) -> dict:
@@ -173,15 +193,16 @@ def stato_misure_tracce(id_lotto: str) -> dict:
     if not lotto:
         raise ErroreToolkit(f"Lotto {id_lotto} non avviato da misura_tracce_audio.")
     p = progetto()
+    if p.IsRenderingInProgress() and not _aspetta_render(p, 50):
+        fatti = sum(1 for x in lotto["voci"].values()
+                    if x.get("job") and (p.GetRenderJobStatus(x["job"]) or {}).get("JobStatus") == "Complete")
+        return {"esito": "in_corso", "fatti": fatti, "totale": len(lotto["voci"]),
+                "trascorsi_s": round(time.time() - lotto["avvio"]),
+                "prossimo_passo": "stato_misure_tracce(id_lotto) di nuovo: aspetta da solo fino a 50 s"}
     for g, v in lotto["voci"].items():
         if v.get("job") is None or "misura" in v or v.get("errore"):
             continue
         st = p.GetRenderJobStatus(v["job"]) or {}
-        if st.get("JobStatus") in ("Rendering", "Ready") or p.IsRenderingInProgress():
-            fatti = sum(1 for x in lotto["voci"].values() if "misura" in x)
-            _scrivi_lotti(lotti)
-            return {"esito": "in_corso", "in_render": g, "percentuale": st.get("CompletionPercentage"),
-                    "fatti": fatti, "totale": len(lotto["voci"]), "trascorsi_s": round(time.time() - lotto["avvio"])}
         if st.get("JobStatus") != "Complete":
             v["errore"] = f"render {st.get('JobStatus')}"
         else:
@@ -200,13 +221,6 @@ def stato_misure_tracce(id_lotto: str) -> dict:
             p.DeleteRenderJob(v["job"])
         except Exception:  # noqa: BLE001
             pass
-    prossimo = _avvia_prossimo(p, lotto)
-    if prossimo:
-        lotti[id_lotto] = lotto
-        _scrivi_lotti(lotti)
-        return {"esito": "in_corso", "in_render": prossimo,
-                "fatti": sum(1 for x in lotto["voci"].values() if "misura" in x), "totale": len(lotto["voci"]),
-                "trascorsi_s": round(time.time() - lotto["avvio"])}
     misure = {g: v["misura"] for g, v in lotto["voci"].items() if "misura" in v}
     falliti = {g: v["errore"] for g, v in lotto["voci"].items() if v.get("errore")}
     rimaste = _cancella_copie(p, lotto["copie"], lotto["timeline"])

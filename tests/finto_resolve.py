@@ -201,8 +201,13 @@ class FintoMediaPool:
             for tipo in tipi:
                 it = FintoItem(info["mediaPoolItem"].GetName(), rec, rec + durata, info["startFrame"], info["mediaPoolItem"])
                 tr = t.tracce[tipo]
-                while len(tr) < info["trackIndex"]:
-                    tr.append([])
+                if len(tr) < info["trackIndex"]:
+                    # come Resolve vero (4 dic 2026): traccia inesistente -> item vuoto, GetStart() None
+                    vuoto = FintoItem(info["mediaPoolItem"].GetName(), rec, rec + durata, 0)
+                    vuoto.GetStart = lambda: None
+                    vuoto.GetDuration = lambda: None
+                    out.append(vuoto)
+                    continue
                 tr[info["trackIndex"] - 1].append(it)
                 out.append(it)
         return out
@@ -268,15 +273,21 @@ class FintoProgetto:
             return False
         self.render_impostazioni.update(s); return True
     def AddRenderJob(self):
-        j = f"job{len(self.jobs) + 1}"; self.jobs.append(j); return j
+        j = f"job{len(self.jobs) + 1}"; self.jobs.append(j)
+        if not hasattr(self, "impostazioni_job"):
+            self.impostazioni_job = {}
+        self.impostazioni_job[j] = dict(self.render_impostazioni)  # ogni job tiene le sue impostazioni
+        return j
     def StartRendering(self, jobs):
-        # trappola del 17 nov: non parte se non si è in pagina Edit o con job vecchi in coda
+        # trappola del 17 nov: non parte se non si è in pagina Edit o con job VECCHI in coda
+        # (job che non sono tra quelli avviati); più job nuovi insieme partono in fila
         self.avvii += 1
-        if self.resolve.pagina != "edit" or len(self.jobs) > 1:
+        if self.resolve.pagina != "edit" or any(j not in jobs for j in self.jobs):
             return False
-        s = self.render_impostazioni
-        os.makedirs(s["TargetDir"], exist_ok=True)
-        open(os.path.join(s["TargetDir"], s["CustomName"] + ".mp4"), "wb").write(b"x" * 100)
+        for j in jobs:
+            s = getattr(self, "impostazioni_job", {}).get(j, self.render_impostazioni)
+            os.makedirs(s["TargetDir"], exist_ok=True)
+            open(os.path.join(s["TargetDir"], s["CustomName"] + ".mp4"), "wb").write(b"x" * 100)
         return True
     def IsRenderingInProgress(self): return False
     def GetRenderJobStatus(self, j):

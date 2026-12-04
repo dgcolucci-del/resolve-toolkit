@@ -114,6 +114,16 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
     atteso_inizio = inizio_tl + posizione
     attesa_durata = fine_sorgente - inizio_sorgente
     media_type = {"video": 1, "audio": 2}.get(tipo)
+    # 4 dic 2026 (TruccaBimbi): overlay su V4 con solo 3 tracce video -> Resolve ha restituito un item vuoto e
+    # il comando è morto con un TypeError. Le tracce mancanti si aggiungono vuote prima di inserire.
+    tracce_aggiunte = []
+    for tipo_tr in (["video", "audio"] if tipo == "entrambi" else [tipo]):
+        while (t.GetTrackCount(tipo_tr) or 0) < traccia:
+            aggiunta = t.AddTrack(tipo_tr) if tipo_tr == "video" else t.AddTrack(tipo_tr, "stereo")
+            if not aggiunta:
+                raise ErroreToolkit(f"Traccia {tipo_tr} {traccia} inesistente e non riesco ad aggiungerla. "
+                                    "Niente inserito.")
+            tracce_aggiunte.append(f"{tipo_tr} {t.GetTrackCount(tipo_tr)}")
 
     def prova(conv):
         info = {
@@ -152,6 +162,12 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
         return it.GetStart(), it.GetDuration()
 
     inizio_reale, durata_reale = misura(nuovi)
+    if inizio_reale is None or durata_reale is None:
+        validi = [x for x in nuovi if x and x.GetStart() is not None]
+        if validi:
+            t.DeleteClips(validi, False)
+        raise ErroreToolkit("Resolve ha restituito una clip vuota (traccia bloccata o occupata?): niente "
+                            "inserito. Controlla la traccia e riprova.")
     correzioni = {}
     if inizio_reale != atteso_inizio and abs(inizio_reale - atteso_inizio) == inizio_tl:
         correzioni["record_frame_assoluto"] = not conv["record_frame_assoluto"]
@@ -196,6 +212,7 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
         "clip_create": len(nuovi),
         "calibrazione_corretta": correzioni or None,
         "confronto": diff,
+        "tracce_aggiunte": tracce_aggiunte or None,
         "impronta_nuova": dopo["impronta"],
     }
 

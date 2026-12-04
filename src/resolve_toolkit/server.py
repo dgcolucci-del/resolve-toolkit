@@ -488,7 +488,9 @@ def chiudi_audio(file_mix: str) -> dict:
 def misura_tracce_audio(gruppi: dict, nome_timeline: str = "", includi_mix: bool = True) -> dict:
     """Misura voce, musica e SFX senza Fairlight: gruppi = {"voce": [1], "musica": [2], "sfx": [3, 4]}.
     Render leggeri su COPIE temporanee (video spento, solo le clip del gruppo), la timeline di Diego non si
-    tocca. Risponde subito con id_lotto: poi stato_misure_tracce. gruppi vuoto + includi_mix = solo il mix."""
+    tocca. Tutti i render partono insieme e il comando aspetta da solo fino a 50 s: di solito risponde già con le
+    misure. Se no, id_lotto: poi stato_misure_tracce. gruppi vuoto + includi_mix = solo il mix.
+    Dopo l'Audio Assistant basta il mix ({} con includi_mix=True), o direttamente controllo_consegna sul master."""
     return misure_audio.misura_tracce_audio(gruppi, nome_timeline or None, includi_mix)
 
 
@@ -517,8 +519,9 @@ def elenca_file_creati(tutti: bool = False) -> dict:
 
 @comando
 def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
-    """Sposta nel Cestino (recuperabile) solo col via di Diego: file creati dal toolkit oppure file di lavoro del
-    reel che nessuna timeline usa (voce non_usati_nel_reel di elenca_file_creati)."""
+    """Sposta nel Cestino (recuperabile) solo col via di Diego: file creati dal toolkit, file in <reel>/_claude che
+    nessuna timeline usa (anche quelli scritti da Claude, es. overlay vecchi) oppure file di lavoro del reel che
+    nessuna timeline usa (voce non_usati_nel_reel di elenca_file_creati)."""
     return lavoro.sposta_nel_cestino(file, conferma_diego)
 
 
@@ -533,7 +536,8 @@ def elimina_timeline_copie(nomi: list[str], conferma_diego: str) -> dict:
 def pulisci_progetto(conferma_diego: str, definitivo: bool = False, nome_timeline: str = "") -> dict:
     """Pulisce SOLO <reel>/_claude del progetto aperto (prove, frame, sequenze, log), col via di Diego.
     Cestino di default; definitivo=True solo se Diego chiede la cancellazione definitiva.
-    Mai master, GRAFICHE, girato, AUDIO o file usati in una timeline."""
+    Mai master, GRAFICHE, girato o AUDIO. I file di _claude usati in una timeline (logo, raffiche, overlay) e i
+    sorgenti .comp/.setting/.drfx restano al loro posto; il resto va via (dalla 0.2.13 non blocca più tutto)."""
     return lavoro.pulisci_progetto(conferma_diego, definitivo, nome_timeline or None)
 
 

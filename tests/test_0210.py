@@ -218,7 +218,9 @@ def test_non_usati_nel_reel(ambiente, tmp_path, monkeypatch):
     assert trovati == {"GRAFICHE/Sottotitoli_v1.mov", "video/C1.trascrizione.json", "SFX/CLAUDE mix v1"}
 
 
-def test_misura_tracce_su_copie_un_render_alla_volta(ambiente, tmp_path, monkeypatch):
+def test_misura_tracce_su_copie_tutti_insieme(ambiente, tmp_path, monkeypatch):
+    """4 dic 2026 (TruccaBimbi): un render per volta avviato solo da stato_misure_tracce = 9 e 20 minuti.
+    Ora tutti i job partono insieme e la misura torna già finita nella stessa chiamata."""
     r, t = ambiente
     monkeypatch.setattr(misure_audio, "FILE_LOTTI", str(tmp_path / "lotti.json"))
     monkeypatch.setattr(operazioni, "CARTELLA_PROVE", str(tmp_path / "prove"))
@@ -226,14 +228,9 @@ def test_misura_tracce_su_copie_un_render_alla_volta(ambiente, tmp_path, monkeyp
     misurati = []
     monkeypatch.setattr(misure_audio.audio, "misura_loudness",
                         lambda f: misurati.append(os.path.basename(f)) or {"lufs_integrati": -15.2, "true_peak_dbtp": -1.9})
-    out = misure_audio.misura_tracce_audio({"voce": [1], "musica": [2]})
-    assert out["esito"] == "in_corso" and out["gruppi"] == ["mix", "voce", "musica"]
+    st = misure_audio.misura_tracce_audio({"voce": [1], "musica": [2]})
+    assert r.p.avvii == 1  # UN solo StartRendering per tutti i gruppi
     assert r.p.corrente is t  # si resta sulla timeline di Diego
-    assert len(r.p.timeline) == 4  # 3 copie temporanee
-    for _ in range(5):
-        st = misure_audio.stato_misure_tracce(out["id_lotto"])
-        if st["esito"] != "in_corso":
-            break
     assert st["esito"] == "ok", st
     assert set(st["misure"]) == {"mix", "voce", "musica"} and len(misurati) == 3
     assert [x.GetName() for x in r.p.timeline] == ["Timeline 1"]  # copie cancellate

@@ -159,3 +159,15 @@ def test_analizza_parlato_bin_intero(ambiente, tmp_path, monkeypatch):
     assert c["clip"] == "C7001.MP4" and len(c["segmenti_frame"]) == 1
     assert out["mappa"][0]["inizio_s"] == 0 and abs(out["mappa"][0]["durata_s"] - 2.0) < 0.05
     assert json.load(open(out["wav_unico"].replace(".wav", "_mappa.json")))[0]["clip"] == "C7001.MP4"
+
+
+def test_inserisci_clip_su_traccia_che_non_esiste(ambiente):
+    """4 dic 2026 (TruccaBimbi): overlay su V4 con 3 tracce video -> TypeError. Ora la traccia si aggiunge."""
+    r, t = ambiente()
+    mpi = FintoMPI("SOTTOTITOLI_C_v2.mov")
+    mpi.props["Frames"] = "1375"
+    r.p.radice.clip.append(mpi)
+    assert len(t.tracce["video"]) == 1
+    out = operazioni.inserisci_clip(fotografia()["impronta"], "SOTTOTITOLI_C_v2.mov", 0, 1375, 4, 0)
+    assert out["esito"] == "ok" and out["durata"] == 1375
+    assert len(t.tracce["video"]) == 4 and out["tracce_aggiunte"] == ["video 2", "video 3", "video 4"]

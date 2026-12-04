@@ -630,13 +630,16 @@ def test_pulisci_progetto_solo_claude(ambiente, tmp_path, monkeypatch):
     assert lavoro.pulisci_progetto("Diego: ok", definitivo=True)["file"] == 0
 
 
-def test_pulisci_progetto_rifiuta_file_in_uso_e_fuori_progetti(ambiente, tmp_path, monkeypatch):
+def test_pulisci_progetto_tiene_file_in_uso_e_rifiuta_fuori_progetti(ambiente, tmp_path, monkeypatch):
+    """4 dic 2026 (TruccaBimbi): un file usato bloccava tutta la pulizia. Ora resta lui, il resto va via."""
     r, t = ambiente
     reel = _reel_con_claude(tmp_path, monkeypatch, t)
     t.tracce["video"][0][1].mpi = FintoMPI("sub_00001.png", path=str(reel / "_claude" / "ov") + "/")
-    with pytest.raises(ErroreToolkit, match="usati in una timeline"):
-        lavoro.pulisci_progetto("Diego: ok", definitivo=True)
-    assert (reel / "_claude").exists()
+    (reel / "_claude" / "card.comp").write_text("comp")
+    out = lavoro.pulisci_progetto("Diego: ok", definitivo=True)
+    assert out["file"] == 1 and out["tenuti_perche_usati"] == 2
+    assert (reel / "_claude" / "ov" / "sub_00001.png").exists() and (reel / "_claude" / "card.comp").exists()
+    assert not (reel / "_claude" / "prova_1.mov").exists()
     monkeypatch.setattr(lavoro, "regole", lambda: {"cartella_progetti": "/Volumes/Altro"})
     with pytest.raises(ErroreToolkit, match="non è dentro"):
         lavoro.pulisci_progetto("Diego: ok", definitivo=True)

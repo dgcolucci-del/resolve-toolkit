@@ -117,6 +117,7 @@ def elenca_file_creati(tutti: bool = False, nome_timeline: str | None = None) ->
                     "trascrizioni accanto al girato, mix SFX superati)."}
 
 
+SORGENTI_GRAFICHE = (".comp", ".setting", ".drfx")
 ESTENSIONI_GRAFICHE = (".mov", ".mp4", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".psd")
 
 
@@ -178,11 +179,16 @@ def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
             from .operazioni import cartella_reel
             reel = cartella_reel(None)
             ammessi = {e["file"] for e in file_di_lavoro_non_usati(reel)} if reel else set()
+            usati = _file_usati_dal_progetto()
         except Exception:  # noqa: BLE001
-            ammessi = set()
-        estranei = [f for f in estranei if f not in ammessi]
+            ammessi, reel, usati = set(), "", set()
+        # 4 dic 2026: gli overlay e i file di prova scritti da Claude in _claude (non registrati) venivano rifiutati
+        claude = os.path.join(reel, "_claude") + "/" if reel else None
+        estranei = [f for f in estranei if f not in ammessi and not (
+            claude and os.path.abspath(f).startswith(claude) and os.path.abspath(f) not in usati)]
     if estranei:
-        raise ErroreToolkit(f"Questi file non li ha creati il toolkit e non sono tra i file di lavoro non usati: {estranei}")
+        raise ErroreToolkit(f"Questi file non li ha creati il toolkit, non sono in _claude e non sono tra i file di "
+                            f"lavoro non usati (oppure sono usati in una timeline): {estranei}")
     spostati = []
     for f in file:
         script = f'tell application "Finder" to delete POSIX file "{f}"'
@@ -227,27 +233,45 @@ def pulisci_progetto(conferma_diego: str, definitivo: bool = False, nome_timelin
         raise ErroreToolkit(f"{c} non è dentro {radice}: non pulisco niente.")
     if not os.path.isdir(c):
         return {"esito": "ok", "cartella": c, "file": 0, "mb_liberati": 0.0, "nota": "Già pulita: _claude non c'è."}
-    tutti, byte = [], 0
+    usati = _file_usati_dal_progetto()
+    da_togliere, tenuti, byte = [], [], 0
     for r, _, files in os.walk(c):
         for f in files:
-            pf = os.path.join(r, f)
-            tutti.append(os.path.abspath(pf))
+            pf = os.path.abspath(os.path.join(r, f))
+            # 4 dic 2026 (TruccaBimbi): un solo file usato (logo, raffica, overlay) bloccava TUTTA la pulizia e
+            # Diego ha dovuto aspettare la pulizia a mano. Ora i file usati e i sorgenti delle grafiche
+            # (.comp/.setting/.drfx) restano, il resto va via.
+            if pf in usati or pf.lower().endswith(SORGENTI_GRAFICHE):
+                tenuti.append(pf)
+                continue
+            da_togliere.append(pf)
             byte += os.path.getsize(pf) if os.path.isfile(pf) else 0
-    in_uso = sorted(set(tutti) & _file_usati_dal_progetto())
-    if in_uso:
-        raise ErroreToolkit(f"Questi file di _claude sono usati in una timeline, non pulisco: {in_uso[:10]}")
+    if not da_togliere:
+        return {"esito": "ok", "cartella": c, "file": 0, "mb_liberati": 0.0, "tenuti_perche_usati": len(tenuti),
+                "nota": "Niente da togliere: in _claude restano solo file usati dalle timeline."}
     if definitivo:
-        shutil.rmtree(c)
-        modo = "cancellata definitivamente"
+        for f in da_togliere:
+            os.remove(f)
+        modo = "cancellati definitivamente"
     else:
-        script = f'tell application "Finder" to delete POSIX file "{c}"'
-        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise ErroreToolkit(f"Cestino fallito per {c}: {r.stderr.strip()}")
-        modo = "spostata nel Cestino (recuperabile finché non lo svuoti)"
-    if os.path.exists(c):
-        raise ErroreToolkit(f"{c} è ancora lì dopo la pulizia: controllare a mano.")
-    return {"esito": "ok", "cartella": c, "modo": modo, "file": len(tutti), "mb_liberati": round(byte / 1e6, 1)}
+        for i in range(0, len(da_togliere), 200):
+            blocco = da_togliere[i:i + 200]
+            elenco = ", ".join(f'POSIX file "{f}"' for f in blocco)
+            r = subprocess.run(["osascript", "-e", f'tell application "Finder" to delete {{{elenco}}}'],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise ErroreToolkit(f"Cestino fallito: {r.stderr.strip()}")
+        modo = "spostati nel Cestino (recuperabili finché non lo svuoti)"
+    rimasti = [f for f in da_togliere if os.path.exists(f)]
+    for r, dirs, files in os.walk(c, topdown=False):  # cartelle rimaste vuote (anche _claude se vuota)
+        if not os.listdir(r):
+            os.rmdir(r)
+    mancano_usati = [f for f in tenuti if f in usati and not os.path.exists(f)]
+    if rimasti or mancano_usati:
+        raise ErroreToolkit(f"Pulizia incompleta: ancora presenti {rimasti[:5]}, usati spariti {mancano_usati[:5]}.")
+    return {"esito": "ok", "cartella": c, "modo": modo, "file": len(da_togliere),
+            "mb_liberati": round(byte / 1e6, 1), "tenuti_perche_usati": len(tenuti),
+            "tenuti": [os.path.relpath(f, c) for f in tenuti][:50]}
 
 
 # ---------------------------------------------------------------- archivio asset e salvataggio
