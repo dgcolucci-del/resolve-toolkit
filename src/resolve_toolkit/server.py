@@ -105,11 +105,15 @@ def render_sicuro(nome_file: str, conferma_diego: str, cartella: str = "", prese
                   solo_audio: bool = False, formato: str = "", codec: str = "",
                   larghezza: int = 0, altezza: int = 0, nome_timeline: str = "",
                   profilo: str = "", tag_colore: str = "", tag_gamma: str = "",
-                  multipass: bool = False, audio_kbps: int = 0) -> dict:
+                  multipass: bool = False, audio_kbps: int = 0, deliver_verificato: bool = False,
+                  fps_confermati: float = 0) -> dict:
     """Render con la sequenza verificata. SOLO su richiesta esplicita: conferma_diego = sue parole.
+    PRIMA del master (dalla 0.2.15, errori del REEL 005): deliver_verificato=True solo dopo aver GUARDATO nel
+    Deliver Force sizing/Force debayer spuntati e Audio Normalization spenta; fps_confermati = fps confermati
+    da Diego (devono essere quelli della timeline). Tag colore di default Rec.709 / Rec.709 (file bt709).
     cartella vuota = RADICE DEL REEL (il master va sempre lì, anche se un prompt dice Desktop).
     mark_in/mark_out in frame relativi (-1 = tutta la timeline). 4K verticale: formato="mp4", codec="H265",
-    profilo="Main10", larghezza=2160, altezza=3840, bitrate=75000, tag_colore="Rec.709", tag_gamma="Gamma 2.2".
+    profilo="Main10", larghezza=2160, altezza=3840, bitrate=75000 (tag colore: lasciare vuoti = Rec.709/Rec.709).
     preset vuoto = nessun preset caricato. Force sizing/debayer, Entropy e keyframe vanno spuntati a mano nel Deliver.
     multipass=True prova a impostare Multi-pass; audio_kbps si verifica sul file (l'API non lo scrive).
     A fine render il file viene confrontato con risoluzione, profilo, bitrate e audio chiesti.
@@ -119,7 +123,8 @@ def render_sicuro(nome_file: str, conferma_diego: str, cartella: str = "", prese
                                     solo_audio, formato, codec, larghezza, altezza,
                                     nome_timeline=nome_timeline or None, profilo=profilo,
                                     tag_colore=tag_colore, tag_gamma=tag_gamma,
-                                    multipass=multipass, audio_kbps=audio_kbps)
+                                    multipass=multipass, audio_kbps=audio_kbps,
+                                    deliver_verificato=deliver_verificato, fps_confermati=fps_confermati)
 
 
 @comando
@@ -145,12 +150,13 @@ def controllo_consegna(file: str, larghezza: int = 1080, altezza: int = 1920,
                        lufs_obiettivo: float = -14.0, true_peak_max: float = -1.0, codec_video: str = "",
                        bit_colore: int = 0, bitrate_min_kbps: int = 0, bitrate_max_kbps: int = 0,
                        codec_audio: str = "", audio_kbps: int = 0, frequenza_audio: int = 0,
-                       fps: float = 0) -> dict:
+                       fps: float = 0, tag_colore: str = "bt709") -> dict:
     """Controllo finale sul file esportato: risoluzione, LUFS (±0,5), true peak e, se indicati, codec video,
-    bit colore (10), bitrate min/max, codec/bitrate/frequenza audio, fps. Riporta sempre profilo e pix_fmt."""
+    bit colore (10), bitrate min/max, codec/bitrate/frequenza audio, fps. Riporta sempre profilo e pix_fmt.
+    tag_colore (default bt709, standard di Diego): primarie, transfer e matrice devono esserlo tutte; "" = no."""
     r = audio.controllo_consegna(file, larghezza, altezza, lufs_obiettivo, 0.5, true_peak_max, codec_video,
                                  bit_colore, bitrate_min_kbps, bitrate_max_kbps, codec_audio, audio_kbps,
-                                 frequenza_audio, fps)
+                                 frequenza_audio, fps, tag_colore)
     return {"esito": "ok" if r["tutto_ok"] else "da_correggere", **r}
 
 

@@ -224,8 +224,12 @@ def stato_misure_tracce(id_lotto: str) -> dict:
     misure = {g: v["misura"] for g, v in lotto["voci"].items() if "misura" in v}
     falliti = {g: v["errore"] for g, v in lotto["voci"].items() if v.get("errore")}
     rimaste = _cancella_copie(p, lotto["copie"], lotto["timeline"])
+    # 0.2.15 (5 dic 2026, REEL 005 Piero Angela): con il Solo acceso su A1 in Fairlight la musica è uscita a
+    # -70 LUFS e il "mix" era identico alla voce (-14,1 / -1,2 / LRA 2,8): misura sbagliata registrata come buona.
+    # Solo e Mute valgono anche nelle copie e l'API non li legge: si riconoscono dai numeri.
+    allarmi = allarmi_solo_mute(misure)
     registrato = None
-    if "voce" in misure:
+    if "voce" in misure and not allarmi:
         registrato = registra_misure_audio(
             voce_lufs=misure["voce"]["lufs_integrati"],
             musica_lufs=misure.get("musica", {}).get("lufs_integrati"),
@@ -236,12 +240,41 @@ def stato_misure_tracce(id_lotto: str) -> dict:
                               "verificati in Fairlight se non sono stati fatti")
     lotti.pop(id_lotto, None)
     _scrivi_lotti(lotti)
-    out = {"esito": "ok" if not falliti and not rimaste else "da_guardare",
+    out = {"esito": "ok" if not falliti and not rimaste and not allarmi else "da_guardare",
            "misure": misure, "falliti": falliti, "durata_totale_s": round(time.time() - lotto["avvio"]),
            "copie_non_cancellate": rimaste, "registrato_nel_cancello_audio": registrato}
-    if "mix" in misure:
+    if allarmi:
+        out["allarmi_solo_mute"] = allarmi
+        out["da_fare"] = ("In Fairlight spegni Solo (S) e Mute (M) su tutte le tracce, poi rifai misura_tracce_audio. "
+                          "Le misure NON sono state registrate nel cancello audio.")
+    elif "mix" in misure:
         out["suggerimento_master"] = suggerisci_limiter(misure["mix"])
     return out
+
+
+SOGLIA_SILENZIO_LUFS = -60.0
+
+
+def allarmi_solo_mute(misure: dict) -> list[str]:
+    """Segni di Solo/Mute dimenticati in Fairlight: un gruppo muto, o un mix uguale a un solo gruppo mentre un
+    altro gruppo ha suono (il mix dovrebbe essere più forte della sua parte più forte)."""
+    allarmi = []
+    def lufs(m):
+        return (m or {}).get("lufs_integrati")
+    for g, m in misure.items():
+        v = lufs(m)
+        if v is None or v <= SOGLIA_SILENZIO_LUFS:
+            allarmi.append(f"'{g}' è muto ({v} LUFS): Solo acceso su un'altra traccia o Mute su questa?")
+    mix = misure.get("mix")
+    if mix and lufs(mix) is not None and lufs(mix) > SOGLIA_SILENZIO_LUFS:
+        parti = {g: m for g, m in misure.items() if g != "mix" and lufs(m) is not None}
+        for g, m in parti.items():
+            altri_con_suono = [x for x, mm in parti.items() if x != g and lufs(mm) > SOGLIA_SILENZIO_LUFS]
+            if abs(lufs(m) - lufs(mix)) < 0.05 and m.get("true_peak_dbtp") == mix.get("true_peak_dbtp") \
+                    and m.get("lra") is not None and m.get("lra") == mix.get("lra") and altri_con_suono:
+                allarmi.append(f"il mix è identico a '{g}' ({lufs(mix)} LUFS, stesso picco e LRA): "
+                               "le altre tracce non entrano nel mix (Solo acceso su questa?)")
+    return allarmi
 
 
 def suggerisci_limiter(misura_mix: dict, obiettivo_lufs: float | None = None,

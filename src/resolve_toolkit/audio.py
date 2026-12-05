@@ -117,6 +117,10 @@ def formato(path: str) -> dict:
         "canali_audio": audio and audio.get("channels"),
         "durata_s": float(info.get("format", {}).get("duration", 0) or 0),
         "frame_video": int(video["nb_frames"]) if video and str(video.get("nb_frames", "")).isdigit() else None,
+        "colore_primarie": (video or {}).get("color_primaries"),
+        "colore_transfer": (video or {}).get("color_transfer"),
+        "colore_matrice": (video or {}).get("color_space"),
+        "colore_range": (video or {}).get("color_range"),
     }
 
 
@@ -210,7 +214,8 @@ def controllo_consegna(path: str, larghezza: int = 1080, altezza: int = 1920,
                        lufs_obiettivo: float = -14.0, tolleranza_lufs: float = 0.5,
                        true_peak_max: float = -1.0, codec_video: str = "", bit_colore: int = 0,
                        bitrate_min_kbps: int = 0, bitrate_max_kbps: int = 0, codec_audio: str = "",
-                       audio_kbps: int = 0, frequenza_audio: int = 0, fps: float = 0) -> dict:
+                       audio_kbps: int = 0, frequenza_audio: int = 0, fps: float = 0,
+                       tag_colore: str = "bt709") -> dict:
     """Controllo finale del file come lo vedrà Diego: formato + loudness, con esito per voce.
     I parametri a 0/vuoti non si controllano ma il valore viene comunque riportato (23 nov 2026: mancavano
     bitrate, profilo, 10 bit e audio, controllati a mano con ffprobe)."""
@@ -239,6 +244,11 @@ def controllo_consegna(path: str, larghezza: int = 1080, altezza: int = 1920,
         controlli["frequenza_audio"] = f["frequenza_audio"] == frequenza_audio
     if fps:
         controlli["fps"] = f["fps"] is not None and abs(f["fps"] - fps) < 0.01
+    # 0.2.15 (5 dic 2026, REEL 005): il master è uscito con transfer "unknown" (GammaTag "Gamma 2.4") e nessun
+    # controllo l'ha segnalato. Lo standard di Diego è bt709 su primarie, transfer e matrice.
+    if tag_colore and f.get("codec_video"):
+        controlli["tag_colore"] = all((f.get(k) or "") == tag_colore
+                                      for k in ("colore_primarie", "colore_transfer", "colore_matrice"))
     return {"file": path, "formato": f, "loudness": l, "controlli": controlli,
             "tutto_ok": all(controlli.values()),
             "falliti": [k for k, v in controlli.items() if not v],

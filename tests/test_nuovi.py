@@ -278,7 +278,7 @@ def test_passaggio_novita_audio(ambiente):
 def test_cestino_solo_file_del_toolkit(ambiente):
     with pytest.raises(ErroreToolkit, match="via di Diego"):
         lavoro.sposta_nel_cestino(["/x"], "")
-    with pytest.raises(ErroreToolkit, match="non li ha creati"):
+    with pytest.raises(ErroreToolkit, match="non creato dal toolkit"):
         lavoro.sposta_nel_cestino(["/Volumes/Tokiro 01/girato.mov"], "Diego: cancella")
 
 
@@ -488,12 +488,12 @@ def test_render_sicuro_va_nella_cartella_del_reel(ambiente, tmp_path):
     t.tracce["video"][0][0].mpi = FintoMPI("C7452.MP4", path=str(reel / "video") + "/")
     out = operazioni.render_sicuro("", "MASTER_4K", "Diego: esporta 4K", formato="mp4", codec="H265",
                                    profilo="Main10", tag_colore="Rec.709", tag_gamma="Gamma 2.2",
-                                   larghezza=2160, altezza=3840, bitrate=75000)
+                                   larghezza=2160, altezza=3840, bitrate=75000, deliver_verificato=True, fps_confermati=25)
     s = r.p.render_impostazioni
     assert out["file"] == str(reel / "MASTER_4K.mp4")
     assert s["EncodingProfile"] == "Main10" and s["ColorSpaceTag"] == "Rec.709" and s["GammaTag"] == "Gamma 2.2"
     assert "Force sizing to highest quality" in out["da_spuntare_a_mano_nel_deliver"]
-    out2 = operazioni.render_sicuro("/Users/mac/Desktop/X", "M", "Diego: esporta", formato="mp4", codec="H264")
+    out2 = operazioni.render_sicuro("/Users/mac/Desktop/X", "M", "Diego: esporta", formato="mp4", codec="H264", deliver_verificato=True, fps_confermati=25)
     assert "fuori dal progetto" in out2["avvisi"][0]
 
 
@@ -562,7 +562,7 @@ def test_controllo_consegna_bitrate_bit_e_audio(tmp_path):
     assert out["formato"]["bit_colore"] == 8 and out["formato"]["profilo_video"]
     assert out["controlli"]["codec_video"] is False and out["controlli"]["bit_colore"] is False
     assert out["controlli"]["codec_audio"] and out["controlli"]["frequenza_audio"] and out["controlli"]["fps"]
-    assert set(out["falliti"]) == {"codec_video", "bit_colore"}
+    assert set(out["falliti"]) == {"codec_video", "bit_colore", "tag_colore"}
 
 
 @pytest.mark.skipif(not _ffmpeg_ok(), reason="ffmpeg assente")
@@ -715,7 +715,7 @@ def test_render_sicuro_multipass_e_verifica_sul_file(ambiente, tmp_path, monkeyp
         "bitrate_video_kbps": 119511, "bitrate_audio_kbps": 320})
     out = operazioni.render_sicuro("", "MASTER_4K", "Diego: esporta 4K", formato="mp4", codec="H264",
                                    profilo="High", larghezza=2160, altezza=3840, bitrate=60000,
-                                   multipass=True, audio_kbps=320)
+                                   multipass=True, audio_kbps=320, deliver_verificato=True, fps_confermati=25)
     assert r.p.render_impostazioni.get("MultiPassEncode") is True and out["multipass_impostato"] is True
     assert out["esito"] == "da_guardare"
     assert out["diverso_dal_richiesto"] == ["video: chiesto al massimo 60000 kb/s, uscito 119511 kb/s"]

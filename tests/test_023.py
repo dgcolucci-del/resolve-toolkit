@@ -27,7 +27,7 @@ def test_render_imposta_sempre_export_video(ambiente, tmp_path):
     r, t = ambiente()
     r.p.render_impostazioni["ExportVideo"] = False  # rimasto spento dall'ultimo render audio
     out = operazioni.render_sicuro(str(tmp_path / "o"), "PA003_4K", "Diego: esporta in mp4 4K",
-                                   bitrate=160000, formato="mp4", codec="H264", larghezza=2160, altezza=3840)
+                                   bitrate=160000, formato="mp4", codec="H264", larghezza=2160, altezza=3840, deliver_verificato=True, fps_confermati=25)
     s = r.p.render_impostazioni
     assert out["esito"] == "ok"
     assert s["ExportVideo"] is True and s["ExportAudio"] is True
@@ -40,7 +40,7 @@ def test_render_lungo_risponde_in_corso(ambiente, tmp_path, monkeypatch):
     r.p.IsRenderingInProgress = lambda: True
     r.p.GetRenderJobStatus = lambda j: {"JobStatus": "Rendering", "CompletionPercentage": 12,
                                         "EstimatedTimeRemainingInMs": 300000}
-    out = operazioni.render_sicuro(str(tmp_path / "o"), "PA", "Diego: esporta")
+    out = operazioni.render_sicuro(str(tmp_path / "o"), "PA", "Diego: esporta", deliver_verificato=True, fps_confermati=25)
     assert out["esito"] == "in_corso" and out["percentuale"] == 12 and out["mancano_s"] == 300
     r.p.IsRenderingInProgress = lambda: False
     r.p.GetRenderJobStatus = lambda j: {"JobStatus": "Complete", "CompletionPercentage": 100}

@@ -118,6 +118,7 @@ def elenca_file_creati(tutti: bool = False, nome_timeline: str | None = None) ->
 
 
 SORGENTI_GRAFICHE = (".comp", ".setting", ".drfx")
+CARTELLE_GRAFICHE = {"grafica", "grafiche", "graphics", "grafiche_reel"}
 ESTENSIONI_GRAFICHE = (".mov", ".mp4", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".psd")
 
 
@@ -142,12 +143,16 @@ def file_di_lavoro_non_usati(reel: str) -> list[dict]:
             return
         trovati.append({"file": f, "motivo": motivo, "byte": os.path.getsize(f) if os.path.isfile(f) else 0})
 
-    graf = os.path.join(reel, "GRAFICHE")
-    if os.path.isdir(graf):
+    # 0.2.15 (5 dic 2026, REEL 005 Piero Angela): la cartella si chiamava GRAFICA e i file non usati
+    # (safe zone) venivano rifiutati da sposta_nel_cestino. Ora qualsiasi cartella GRAFICA/GRAFICHE/GRAPHICS.
+    for nome_cart in sorted(os.listdir(reel)) if os.path.isdir(reel) else []:
+        graf = os.path.join(reel, nome_cart)
+        if not (os.path.isdir(graf) and nome_cart.lower() in CARTELLE_GRAFICHE):
+            continue
         for nome in sorted(os.listdir(graf)):
             f = os.path.join(graf, nome)
             if os.path.isfile(f) and nome.lower().endswith(ESTENSIONI_GRAFICHE):
-                aggiungi(f, "grafica in GRAFICHE non usata da nessuna timeline")
+                aggiungi(f, f"grafica in {nome_cart} non usata da nessuna timeline")
     for r, dirs, files in os.walk(reel):
         if os.path.basename(r) == "_claude":
             dirs[:] = []  # _claude si pulisce con pulisci_progetto
@@ -187,8 +192,15 @@ def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
         estranei = [f for f in estranei if f not in ammessi and not (
             claude and os.path.abspath(f).startswith(claude) and os.path.abspath(f) not in usati)]
     if estranei:
-        raise ErroreToolkit(f"Questi file non li ha creati il toolkit, non sono in _claude e non sono tra i file di "
-                            f"lavoro non usati (oppure sono usati in una timeline): {estranei}")
+        # 0.2.15: dire PERCHÉ ogni file è bloccato (quale timeline lo usa), invece di un elenco generico
+        try:
+            dove = _timeline_che_usano(estranei)
+        except Exception:  # noqa: BLE001
+            dove = {}
+        dettaglio = {f: (f"usato in: {', '.join(dove[f])}" if dove.get(f) else
+                         "non creato dal toolkit e fuori da _claude/GRAFICA: lo sposta Diego dal Finder")
+                     for f in estranei}
+        raise ErroreToolkit(f"File bloccati (non li sposto): {dettaglio}")
     spostati = []
     for f in file:
         script = f'tell application "Finder" to delete POSIX file "{f}"'
@@ -197,6 +209,23 @@ def sposta_nel_cestino(file: list[str], conferma_diego: str) -> dict:
             raise ErroreToolkit(f"Cestino fallito per {f}: {r.stderr.strip()}")
         spostati.append(f)
     return {"esito": "ok", "spostati_nel_cestino": spostati}
+
+
+def _timeline_che_usano(file: list[str]) -> dict[str, list[str]]:
+    """Per ogni file, i nomi delle timeline del progetto aperto che lo usano."""
+    cerca = {os.path.abspath(f): f for f in file}
+    dove: dict[str, list[str]] = {f: [] for f in file}
+    p = progetto()
+    for i in range(1, (p.GetTimelineCount() or 0) + 1):
+        t = p.GetTimelineByIndex(i)
+        for tipo in ("video", "audio"):
+            for tr in range(1, (t.GetTrackCount(tipo) or 0) + 1):
+                for it in t.GetItemListInTrack(tipo, tr) or []:
+                    mpi = it.GetMediaPoolItem()
+                    f = os.path.abspath(mpi.GetClipProperty("File Path")) if mpi and mpi.GetClipProperty("File Path") else ""
+                    if f in cerca and t.GetName() not in dove[cerca[f]]:
+                        dove[cerca[f]].append(t.GetName())
+    return dove
 
 
 def _file_usati_dal_progetto() -> set[str]:

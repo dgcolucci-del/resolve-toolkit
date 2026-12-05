@@ -472,15 +472,38 @@ def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: st
                   solo_audio: bool = False, formato: str = "", codec: str = "",
                   larghezza: int = 0, altezza: int = 0, nome_timeline: str | None = None,
                   profilo: str = "", tag_colore: str = "", tag_gamma: str = "",
-                  multipass: bool = False, audio_kbps: int = 0) -> dict:
+                  multipass: bool = False, audio_kbps: int = 0, deliver_verificato: bool = False,
+                  fps_confermati: float = 0) -> dict:
     """Export solo su richiesta esplicita di Diego: conferma_diego = le sue parole.
     cartella vuota = RADICE DEL REEL (es. .../REEL 017): il master va sempre lì, anche se un prompt dice Desktop
     (23 nov 2026). formato/codec (mp4 + H264 o H265), profilo (es. Main10 per H.265 10 bit),
-    tag_colore/tag_gamma (es. Rec.709 / Gamma 2.2), larghezza/altezza (2160x3840 per il 4K verticale).
+    tag_colore/tag_gamma (vuoti = Rec.709 / Rec.709, file bt709 come vuole Diego), larghezza/altezza (2160x3840 per il 4K verticale).
     preset vuoto = non si carica nessun preset (un preset rimette a posto spunte che l'API non sa toccare).
     Se il render dura più di ~55 s risponde "in_corso": poi stato_render(job_id)."""
     if not conferma_diego or not conferma_diego.strip():
         raise ErroreToolkit("Export solo su richiesta esplicita di Diego: riporta le sue parole in conferma_diego.")
+    # 0.2.15 (5 dic 2026, REEL 005 Piero Angela): master partito senza guardare Force sizing (girato 1080 portato
+    # a 4K), con GammaTag "Gamma 2.4" (file con transfer "unknown") e fps scelti senza chiedere a Diego.
+    if not solo_audio:
+        if not deliver_verificato:
+            raise ErroreToolkit(
+                "Prima del master GUARDA la pagina Deliver (app_screenshot + zoom): Export Video spuntato, "
+                "Advanced Settings > Force sizing to highest quality e Force debayer to highest quality spuntati, "
+                "Audio > Normalize Audio spento. Solo dopo richiama con deliver_verificato=True.")
+        fps_tl = None
+        try:
+            fps_tl = float(trova_timeline(nome_timeline).GetSetting("timelineFrameRate"))
+        except Exception:  # noqa: BLE001
+            pass
+        if not fps_confermati:
+            raise ErroreToolkit(f"Chiedi a Diego gli fps del master (timeline a {fps_tl} fps; il suo standard è 25) "
+                                "e passali in fps_confermati.")
+        if fps_tl and abs(float(fps_confermati) - fps_tl) > 0.01:
+            raise ErroreToolkit(f"Diego vuole {fps_confermati} fps ma la timeline è a {fps_tl}: il render via API "
+                                "esce agli fps della timeline. Diglielo prima di esportare.")
+        if (formato or "mp4").lower() in ("mp4", "mov"):
+            tag_colore = tag_colore or "Rec.709"
+            tag_gamma = tag_gamma or "Rec.709"
     avvisi = []
     radice = cartella_reel(nome_timeline)
     if not cartella:
@@ -648,6 +671,8 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
                    "estrai_audio_in": cartella if solo_audio else None,
                    "atteso": {"larghezza": larghezza or None, "altezza": altezza or None,
                               "profilo": profilo or None, "audio_kbps": audio_kbps or None,
+                              "transfer": "bt709" if (tag_gamma or "").replace(" ", "").lower() in
+                                          ("rec.709", "rec709") else None,
                               "bitrate_kbps": int(bitrate) if (formato or codec) and not solo_audio else None}}
     _salva_job(lavoro_info)
     t0 = time.time()
@@ -694,6 +719,10 @@ def confronta_atteso(atteso: dict, fmt: dict) -> list[str]:
     if atteso.get("audio_kbps") and fmt.get("bitrate_audio_kbps") and \
             abs(fmt["bitrate_audio_kbps"] - atteso["audio_kbps"]) > 0.1 * atteso["audio_kbps"]:
         diffs.append(f"audio: chiesto {atteso['audio_kbps']} kb/s, uscito {fmt['bitrate_audio_kbps']} kb/s")
+    if atteso.get("transfer") and fmt.get("codec_video") and "colore_transfer" in fmt \
+            and fmt.get("colore_transfer") != atteso["transfer"]:
+        diffs.append(f"tag transfer: chiesto {atteso['transfer']}, uscito {fmt.get('colore_transfer')} "
+                     "(il GammaTag scelto non scrive bt709: rifare con un altro valore)")
     if atteso.get("bitrate_kbps") and fmt.get("bitrate_video_kbps") and \
             fmt["bitrate_video_kbps"] > 1.25 * atteso["bitrate_kbps"]:
         diffs.append(f"video: chiesto al massimo {atteso['bitrate_kbps']} kb/s, uscito {fmt['bitrate_video_kbps']} kb/s")

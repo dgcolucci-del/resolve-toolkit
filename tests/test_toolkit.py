@@ -64,7 +64,7 @@ def test_render_sequenza_sicura(ambiente, tmp_path):
     r.p.jobs = ["vecchio1", "vecchio2"]  # job vecchi in coda, pagina Color: la trappola del 17 nov
     with pytest.raises(ErroreToolkit, match="richiesta esplicita"):
         operazioni.render_sicuro(str(tmp_path), "REEL", "")
-    out = operazioni.render_sicuro(str(tmp_path / "out"), "REEL 016", "Diego: esporta")
+    out = operazioni.render_sicuro(str(tmp_path / "out"), "REEL 016", "Diego: esporta", deliver_verificato=True, fps_confermati=25)
     assert out["esito"] == "ok" and out["tentativi"] == 1 and r.pagina == "edit"
     assert r.p.render_impostazioni["VideoQuality"] == 100000
 
@@ -128,4 +128,4 @@ def test_render_uscito_solo_audio_viene_fermato(ambiente, tmp_path, monkeypatch)
     r, t = ambiente()
     monkeypatch.setattr(operazioni.audio, "formato", lambda path: {"codec_video": None, "codec_audio": "aac"})
     with pytest.raises(ErroreToolkit, match="NON ha la traccia video"):
-        operazioni.render_sicuro(str(tmp_path / "out"), "REEL 016", "Diego: esporta")
+        operazioni.render_sicuro(str(tmp_path / "out"), "REEL 016", "Diego: esporta", deliver_verificato=True, fps_confermati=25)
