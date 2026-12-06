@@ -188,16 +188,51 @@ def cartella_frame_controllo(path: str) -> str:
     return os.path.join(base, "frame", nome)
 
 
-def verifica_render_prova(path: str, tempi_s: list[float] | None = None) -> dict:
-    """Frame neri o congelati e fotogrammi estratti ai tempi indicati, da GUARDARE tutti."""
+def misure_immagine(rgb) -> dict:
+    """Numeri di un fotogramma RGB 8 bit (scala 0-1023 come gli scope di Resolve): luma 1/50/99 percentile,
+    saturazione media (max-min dei canali), percentuale di pixel con un canale al limite."""
+    import numpy as np
+    a = np.asarray(rgb, dtype=np.float32)
+    y = (0.2126 * a[..., 0] + 0.7152 * a[..., 1] + 0.0722 * a[..., 2]) * 1023 / 255
+    sat = (a.max(axis=-1) - a.min(axis=-1)) * 1023 / 255
+    return {"luma_p1": round(float(np.percentile(y, 1))), "luma_p50": round(float(np.percentile(y, 50))),
+            "luma_p99": round(float(np.percentile(y, 99))), "saturazione_media": round(float(sat.mean())),
+            "pixel_al_limite_pct": round(float((a.max(axis=-1) >= 254).mean() * 100), 2)}
+
+
+def _fotogrammi_rgb(path: str, da_s: float, a_s: float, larghezza: int = 108, altezza: int = 192):
+    """Tutti i fotogrammi tra da_s e a_s, rimpiccioliti, come array RGB."""
+    import numpy as np
+    r = subprocess.run([_ffmpeg(), "-v", "info", "-hide_banner", "-nostats", "-ss", str(max(0.0, da_s)),
+                        "-t", str(max(0.04, a_s - da_s)), "-i", path,
+                        "-vf", f"scale={larghezza}:{altezza},format=rgb24,showinfo", "-f", "rawvideo", "-"],
+                       capture_output=True)
+    if r.returncode != 0 or not r.stdout:
+        raise ErroreToolkit(f"Non riesco a leggere i fotogrammi di {os.path.basename(path)} tra {da_s} e {a_s} s.")
+    fr = np.frombuffer(r.stdout, np.uint8).reshape(-1, altezza, larghezza, 3)
+    # tempi veri dai pts (non da fps*indice: i metadati fps possono essere sbagliati)
+    pts = [float(v) for v in re.findall(r"pts_time:\s*(-?[\d.]+)", r.stderr.decode("utf-8", "replace"))]
+    if len(pts) != len(fr):
+        pts = [None] * len(fr)
+    return fr, pts
+
+
+def verifica_render_prova(path: str, tempi_s: list[float] | None = None,
+                          serie_da_s: float | None = None, serie_a_s: float | None = None) -> dict:
+    """Frame neri o congelati e fotogrammi estratti ai tempi indicati, da GUARDARE tutti.
+    0.2.16 (6 dic 2026, Palazzo41 REEL 004): per vedere se il flash B/N della clip 14 c'era si sono dovuti
+    misurare a mano i fotogrammi con ffmpeg e Python sul Mac. Ora ogni fotogramma estratto ha i suoi numeri
+    (luma, saturazione, pixel al limite) e serie_da_s/serie_a_s misura TUTTI i fotogrammi di un tratto, segnalando
+    quelli in bianco e nero, bianchi o neri: un flash di 1-2 frame non sfugge più."""
     _controlla_file(path)
     r = subprocess.run([_ffmpeg(), "-hide_banner", "-nostats", "-i", path, "-vf",
                         "blackdetect=d=0.04:pix_th=0.05,freezedetect=n=0.001:d=0.5", "-an", "-f", "null", "-"],
                        capture_output=True, text=True)
     neri = re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", r.stderr)
     fermi = re.findall(r"freeze_start: ([\d.]+)", r.stderr)
-    estratti = []
+    estratti, numeri = [], []
     if tempi_s:
+        from PIL import Image
         cartella = cartella_frame_controllo(path)
         os.makedirs(cartella, exist_ok=True)
         for t in tempi_s:
@@ -205,9 +240,41 @@ def verifica_render_prova(path: str, tempi_s: list[float] | None = None) -> dict
             subprocess.run([_ffmpeg(), "-y", "-v", "error", "-ss", str(t), "-i", path, "-frames:v", "1", out])
             if os.path.exists(out):
                 estratti.append(out)
+                try:
+                    numeri.append({"tempo_s": t, **misure_immagine(Image.open(out).convert("RGB"))})
+                except Exception:  # noqa: BLE001
+                    numeri.append({"tempo_s": t, "errore": "misura non riuscita"})
     problemi = [f"nero {a}-{b} s" for a, b in neri] + [f"immagine ferma da {a} s" for a in fermi]
-    return {"esito": "ok" if not problemi else "da_guardare", "problemi": problemi, "frame_estratti": estratti,
-            "formato": formato(path), "nota": "Guardare i frame estratti prima di dire che l'effetto è a posto."}
+    esito = {"esito": "ok" if not problemi else "da_guardare", "problemi": problemi, "frame_estratti": estratti,
+             "numeri_frame": numeri, "formato": formato(path),
+             "nota": "Guardare i frame estratti prima di dire che l'effetto è a posto."}
+    if serie_da_s is not None and serie_a_s is not None:
+        import numpy as np
+        fps = esito["formato"].get("fps") or 25.0
+        fr, pts = _fotogrammi_rgb(path, serie_da_s, serie_a_s)
+        serie = []
+        for i, f in enumerate(fr):
+            m = misure_immagine(f)
+            tempo = serie_da_s + (pts[i] if pts[i] is not None else i / fps)
+            serie.append({"frame": int(round(tempo * fps)), "tempo_s": round(tempo, 3),
+                          "luma_media": round(float(f.mean() * 1023 / 255)), **{k: m[k] for k in
+                          ("luma_p50", "saturazione_media", "pixel_al_limite_pct")}})
+        mediana_sat = float(np.median([x["saturazione_media"] for x in serie])) if serie else 0.0
+        speciali = []
+        for x in serie:
+            tipo = []
+            if mediana_sat and x["saturazione_media"] < 0.4 * mediana_sat:
+                tipo.append("bianco_e_nero")
+            if x["luma_media"] > 950:
+                tipo.append("bianco")
+            if x["luma_media"] < 40:
+                tipo.append("nero")
+            if tipo:
+                speciali.append({"frame": x["frame"], "tempo_s": x["tempo_s"], "tipo": tipo})
+        esito["serie"] = serie
+        esito["fotogrammi_speciali"] = speciali
+        esito["saturazione_mediana_tratto"] = round(mediana_sat)
+    return esito
 
 
 def controllo_consegna(path: str, larghezza: int = 1080, altezza: int = 1920,

@@ -12,7 +12,7 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 - **Autocalibrazione e sondaggio:** convenzioni dell'API misurate al primo uso, funzioni disponibili controllate su ogni Mac.
 - **Registro e passaggi:** ogni comando finisce in `~/Library/Logs/ResolveToolkit/`. A fine fase `scrivi_passaggio` lascia lo stato per la chat successiva.
 
-## Comandi (58)
+## Comandi (59)
 
 | Area | Comandi |
 |---|---|
@@ -22,10 +22,23 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 | Grafiche | `mappa_zone`, `frame_righe_sottotitoli`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font`, `codifica_overlay`, `stato_overlay` |
 | Effetti | `applica_effetto` (punch_in, shake, flash, whip, blur, glow, speed_ramp), `transizione` (whip, flash, zoom, blur), `salva_fusion`, `clip_orizzontali`, `smart_reframe` |
 | Musica | `analizza_brano`, `verifica_taglio_musica`, `piano_base`, `piano_raffica` |
-| Audio | `isolamento_voce`, `misura_loudness`, `trova_silenzi`, `livelli_nei_punti`, `misura_tracce_audio`, `stato_misure_tracce`, `suggerisci_limiter`, `registra_misure_audio`, `chiudi_audio` |
+| Audio | `isolamento_voce`, `misura_loudness`, `trova_silenzi`, `livelli_nei_punti`, `controllo_sfx`, `misura_tracce_audio`, `stato_misure_tracce`, `suggerisci_limiter`, `registra_misure_audio`, `chiudi_audio` |
 | Verifica | `render_di_prova`, `verifica_render_prova`, `controllo_consegna` |
 | Export | `render_sicuro` (solo con le parole di Diego; di default nella radice del reel; formato/codec/profilo/tag colore, es. MP4 H.265 Main10 2160x3840), `stato_render` |
 | Lavoro | `elenca_file_creati`, `pulisci_progetto`, `sposta_nel_cestino`, `elimina_timeline_copie`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+
+## Novità 0.2.16 (6 dic 2026, errori del REEL 004 Palazzo41)
+
+- `inserisci_clip` accetta le immagini fisse (PNG della safe zone, loghi, foto). Prima la safe zone su V7 per tutta la timeline era bloccata con "durata 150 invece di 1": la fine veniva tagliata al singolo frame della sorgente.
+  - Se Resolve permette di impostare la durata standard delle immagini, il comando la imposta per quell'inserimento e poi la rimette com'era.
+  - Altrimenti la clip resta al posto giusto con la durata standard e il comando risponde `da_allungare`, indicando fino a quale timecode trascinare il bordo nella pagina Edit. L'API di Resolve non cambia la durata di un'immagine fissa.
+- `render_sicuro` e `render_di_prova` riportano Resolve sulla pagina da cui erano partiti, e `stato_render` dice in che pagina è (`pagina_resolve`). Prima Resolve restava sul Deliver e i click pensati per la pagina Color finivano nelle impostazioni di render.
+- `verifica_render_prova` dà i numeri di ogni fotogramma estratto: luma 1°/50°/99° percentile, saturazione media e pixel al limite, sulla scala 0-1023 degli scope.
+  - Con `serie_da_s`/`serie_a_s` misura tutti i fotogrammi di un tratto e segnala quelli in bianco e nero, bianchi o neri.
+  - Il flash B/N della clip 14 si era dovuto controllare a mano con ffmpeg sul Mac: aveva il contrasto ma non la desaturazione.
+- Nuovo `controllo_sfx`, e dentro `chiudi_audio`: per ogni SFX misura di quanti dB emerge sopra la musica nell'attacco.
+  - Sotto i 3 dB l'SFX è segnalato come coperto, e il cancello audio non si chiude.
+  - L'Audio Assistant ha messo di nuovo gli SFX a −15, come il 15 e il 16 novembre, e il master era a −14 LUFS con whoosh e shutter coperti: da −2,1 a +3,2 dB sui colpi.
 
 ## Novità 0.2.11 (30 nov 2026, WhisperX e Beat This! da GitHub)
 

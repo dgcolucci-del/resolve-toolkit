@@ -65,7 +65,8 @@ def test_render_sequenza_sicura(ambiente, tmp_path):
     with pytest.raises(ErroreToolkit, match="richiesta esplicita"):
         operazioni.render_sicuro(str(tmp_path), "REEL", "")
     out = operazioni.render_sicuro(str(tmp_path / "out"), "REEL 016", "Diego: esporta", deliver_verificato=True, fps_confermati=25)
-    assert out["esito"] == "ok" and out["tentativi"] == 1 and r.pagina == "edit"
+    # il render parte solo da Edit (il finto lo rifiuta altrove); dalla 0.2.16 a fine render si torna su Color
+    assert out["esito"] == "ok" and out["tentativi"] == 1 and r.pagina == "color"
     assert r.p.render_impostazioni["VideoQuality"] == 100000
 
 

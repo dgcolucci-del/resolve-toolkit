@@ -298,3 +298,62 @@ def suggerisci_limiter(misura_mix: dict, obiettivo_lufs: float | None = None,
             "nota": ("Se la riduzione attesa supera 3 dB il limiter schiaccia: meglio alzare voce/musica nel mix "
                      "prima del master." if lavoro and lavoro > 3 else
                      "Dopo il master: render di controllo e misura_loudness sul file (numeri veri).")}
+
+
+# ---------------------------------------------------------------- SFX sopra la musica
+
+SOGLIA_EMERGE_DB = 3.0
+
+
+def controllo_sfx(file: str, nome_timeline: str | None = None, soglia_db: float = SOGLIA_EMERGE_DB) -> dict:
+    """Ogni SFX si sente sopra la musica? Su un render della timeline INTERA (dal primo frame): per ogni clip
+    delle tracce audio che non sono la musica, RMS nei 0,25 s dall'attacco contro i 0,4 s prima.
+    0.2.16 (6 dic 2026, Palazzo41 REEL 004): l'Audio Assistant ha messo di nuovo gli SFX a −15 (come il 15 e il
+    16 nov) e il master è uscito a −14 LUFS con whoosh e shutter coperti dalla musica (da −2,1 a +3,2 dB sui
+    colpi). Il LUFS integrato non lo vede: serve la misura sui colpi."""
+    import numpy as np
+    t = trova_timeline(nome_timeline)
+    fps = float(t.GetSetting("timelineFrameRate") or 25)
+    inizio_tl = t.GetStartFrame()
+    tracce = []
+    for n in range(1, (t.GetTrackCount("audio") or 0) + 1):
+        items = t.GetItemListInTrack("audio", n) or []
+        tracce.append((n, items, sum((i.GetDuration() or 0) for i in items)))
+    if not tracce or not any(x[1] for x in tracce):
+        raise ErroreToolkit("Nessuna clip audio nella timeline.")
+    musica = max(tracce, key=lambda x: x[2])[0]
+    x, sr = audio.leggi_pcm(file)
+    durata_file = len(x) / sr
+
+    def rms_db(a_s, b_s):
+        a, b = max(0, int(a_s * sr)), min(len(x), int(b_s * sr))
+        seg = x[a:b]
+        if len(seg) == 0:
+            return None
+        v = float(np.sqrt(np.mean(seg.astype(np.float64) ** 2)))
+        return round(20 * np.log10(v), 1) if v > 0 else -120.0
+
+    colpi, deboli = [], []
+    for n, items, _ in tracce:
+        if n == musica:
+            continue
+        for it in items:
+            ts = (it.GetStart() - inizio_tl) / fps
+            if ts >= durata_file:
+                continue
+            colpo, prima = rms_db(ts, ts + 0.25), rms_db(max(0.0, ts - 0.45), max(0.0, ts - 0.05))
+            emerge = round(colpo - prima, 1) if colpo is not None and prima is not None else None
+            voce = {"traccia": n, "clip": it.GetName(), "tempo_s": round(ts, 2),
+                    "rms_colpo_dbfs": colpo, "rms_prima_dbfs": prima, "emerge_db": emerge}
+            colpi.append(voce)
+            if emerge is not None and emerge < soglia_db:
+                deboli.append(voce)
+    out = {"esito": "ok" if not deboli else "sfx_coperti", "traccia_musica": musica, "soglia_db": soglia_db,
+           "colpi": colpi}
+    if deboli:
+        out["problemi"] = [f"A{v['traccia']} {v['clip']} a {v['tempo_s']} s emerge solo {v['emerge_db']} dB sopra la "
+                           "musica: non si sente" for v in deboli]
+        out["come_correggere"] = ("Dopo l'Audio Assistant gli SFX sono di solito a −15: alzare i fader delle tracce SFX "
+                                  "(in passato whoosh 0, shutter +3, boom −6 con musica −3), rifare il render audio, "
+                                  "ricontrollare con controllo_sfx e poi riportare il mix a −14 LUFS col fader del Bus 1.")
+    return out

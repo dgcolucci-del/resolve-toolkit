@@ -39,6 +39,62 @@ def _clip_media_pool(nome: str, cartella: str | None = None):
     return trovate[0][1]
 
 
+ESTENSIONI_IMMAGINE = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".exr", ".dpx", ".psd", ".webp")
+
+
+def _e_immagine_fissa(mpi, lunghezza: int) -> bool:
+    """Clip del media pool che è un'immagine fissa (PNG della safe zone, logo, foto)."""
+    try:
+        tipo = str(mpi.GetClipProperty("Type") or "").lower()
+    except Exception:  # noqa: BLE001
+        tipo = ""
+    if "still" in tipo:
+        return True
+    try:
+        f = str(mpi.GetClipProperty("File Path") or "").lower()
+    except Exception:  # noqa: BLE001
+        f = ""
+    return lunghezza <= 1 and f.endswith(ESTENSIONI_IMMAGINE)
+
+
+def _chiave_durata_immagini(p) -> str | None:
+    """Chiave delle impostazioni di progetto con la durata standard delle immagini fisse, se esiste
+    (il nome cambia tra versioni di Resolve: si cerca, non si indovina)."""
+    try:
+        tutte = p.GetSetting() or {}
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(tutte, dict):
+        return None
+    for k in tutte:
+        kl = str(k).lower()
+        if "still" in kl and ("duration" in kl or "length" in kl):
+            return k
+    return None
+
+
+def _imposta_durata_immagini(p, frame: int):
+    """Prova a mettere la durata standard delle immagini = durata chiesta. Ritorna (chiave, valore vecchio) o None."""
+    k = _chiave_durata_immagini(p)
+    if not k or not hasattr(p, "SetSetting"):
+        return None
+    vecchio = p.GetSetting(k)
+    try:
+        if p.SetSetting(k, str(int(frame))):
+            return (k, vecchio)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _ripristina_durata_immagini(p, prima) -> None:
+    k, vecchio = prima
+    try:
+        p.SetSetting(k, vecchio)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def frame_a_timecode(frame: int, fps: float) -> str:
     """Timecode non drop-frame. Per 29,97/59,94 drop-frame il risultato va verificato."""
     base = round(fps)
@@ -106,7 +162,12 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
         lunghezza = int(str(mpi.GetClipProperty("Frames") or "0").strip() or 0)
     except (ValueError, TypeError):
         lunghezza = 0
-    if lunghezza and fine_sorgente > lunghezza:
+    # 0.2.16 (6 dic 2026, Palazzo41 REEL 004): la safe zone PNG su V7 per tutta la timeline era bloccata con
+    # "durata 150 invece di 1". Un'immagine fissa ha 1 frame di sorgente: la fine veniva tagliata a 1 e Resolve
+    # la metteva comunque con la durata standard delle immagini (150 frame). Per le immagini fisse la durata
+    # chiesta resta quella chiesta.
+    fissa = _e_immagine_fissa(mpi, lunghezza)
+    if lunghezza and fine_sorgente > lunghezza and not fissa:
         fine_sorgente = lunghezza  # 20 nov 2026: overlay da 1007 frame rifiutato con fine oltre la clip
     if fine_sorgente <= inizio_sorgente:
         raise ErroreToolkit(f"La clip dura {lunghezza} frame: inizio_sorgente {inizio_sorgente} è oltre la fine.")
@@ -151,7 +212,12 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
     conv = calibrazione.leggi()
     rifiuto_superato = None
     _apri_pagina_edit()
-    nuovi = prova(conv)
+    durata_fissa_prima = _imposta_durata_immagini(p_, attesa_durata) if fissa else None
+    try:
+        nuovi = prova(conv)
+    finally:
+        if durata_fissa_prima is not None:
+            _ripristina_durata_immagini(p_, durata_fissa_prima)
     if not nuovi:
         # 20 nov 2026: rifiuto con endFrame = lunghezza clip e recordFrame assoluto. Si provano le altre
         # convenzioni una alla volta; la posizione viene comunque verificata subito dopo.
@@ -179,12 +245,35 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
             t.DeleteClips(validi, False)
         raise ErroreToolkit("Resolve ha restituito una clip vuota (traccia bloccata o occupata?): niente "
                             "inserito. Controlla la traccia e riprova.")
+    if fissa and inizio_reale == atteso_inizio and durata_reale != attesa_durata:
+        # Immagine fissa nel posto giusto ma con la durata standard di Resolve: l'API non sa allungarla.
+        # Si tiene (niente da annullare) e si dice esattamente come allungarla dalla pagina Edit.
+        dopo = fotografia(nome_timeline)
+        diff = confronta(prima, dopo)
+        if diff["sparite"] or diff["spostate"]:
+            t.DeleteClips(nuovi, False)
+            raise ErroreToolkit(f"ATTENZIONE: l'inserimento ha toccato altre clip: {diff}. Annullato, avvisa Diego.")
+        fps = float(t.GetSetting("timelineFrameRate") or 25)
+        return {
+            "esito": "da_allungare",
+            "inizio": inizio_reale,
+            "inizio_relativo": inizio_reale - inizio_tl,
+            "durata": durata_reale,
+            "durata_chiesta": attesa_durata,
+            "id_clip": nuovi[0].GetUniqueId(),
+            "tracce_aggiunte": tracce_aggiunte or None,
+            "come_finire": (f"Pagina Edit: trascinare il bordo destro della clip su {tipo} {traccia} fino a "
+                            f"{frame_a_timecode(inizio_reale + attesa_durata, fps)} (con lo snap si aggancia alla "
+                            "fine delle altre clip), poi rileggere con stato_timeline: la durata deve essere "
+                            f"{attesa_durata}. L'API di Resolve non cambia la durata di un'immagine fissa."),
+            "impronta_nuova": dopo["impronta"],
+        }
     correzioni = {}
     if inizio_reale != atteso_inizio and abs(inizio_reale - atteso_inizio) == inizio_tl:
         correzioni["record_frame_assoluto"] = not conv["record_frame_assoluto"]
     if fps_diversi and abs(durata_reale - attesa_durata) <= 1:
         attesa_durata = durata_reale  # arrotondamento del cambio di fps, non un errore di convenzione
-    if durata_reale != attesa_durata and abs(durata_reale - attesa_durata) == 1:
+    if durata_reale != attesa_durata and abs(durata_reale - attesa_durata) == 1 and not fissa:
         correzioni["end_frame_escluso"] = not conv["end_frame_escluso"]
 
     if (inizio_reale, durata_reale) != (atteso_inizio, attesa_durata):
@@ -615,6 +704,13 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
             audio_pcm=False, multipass=False, audio_kbps=0):
     p = progetto()
     t = trova_timeline(nome_timeline)
+    # 0.2.16 (6 dic 2026, Palazzo41 REEL 004): dopo il render Resolve restava sulla pagina Deliver e i click
+    # successivi pensati per la pagina Color sono finiti nelle impostazioni di render. Si ricorda la pagina di
+    # partenza e a render finito si torna lì (stato_render).
+    try:
+        pagina_prima = resolve().GetCurrentPage()
+    except Exception:  # noqa: BLE001
+        pagina_prima = None
     p.SetCurrentTimeline(t)
     _apri_pagina_edit(forza=True)
     p.DeleteAllRenderJobs()
@@ -668,6 +764,7 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
         raise ErroreToolkit("Il render non parte nemmeno con un job nuovo. Non premere Render nella coda: avvisa Diego.")
 
     lavoro_info = {"job_id": job, "cartella": cartella_render, "nome_file": nome_file, "solo_audio": solo_audio,
+                   "pagina_prima": pagina_prima,
                    "estrai_audio_in": cartella if solo_audio else None,
                    "atteso": {"larghezza": larghezza or None, "altezza": altezza or None,
                               "profilo": profilo or None, "audio_kbps": audio_kbps or None,
@@ -739,6 +836,22 @@ def _togli_dalla_coda(p, job_id) -> bool:
         return False
 
 
+def _torna_alla_pagina(pagina: str | None) -> str | None:
+    """A render finito riporta Resolve sulla pagina da cui era partito; ritorna la pagina attuale (da dire a Claude:
+    prima di cliccare si controlla comunque lo schermo)."""
+    r = resolve()
+    try:
+        if pagina and r.GetCurrentPage() != pagina:
+            r.OpenPage(pagina)
+            for _ in range(10):
+                if r.GetCurrentPage() == pagina:
+                    break
+                time.sleep(ATTESA_PAGINA_S / 2)
+        return r.GetCurrentPage()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     """Stato di un render avviato da render_sicuro/render_di_prova; a fine render trova il file."""
     import json
@@ -754,6 +867,7 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     if st.get("JobStatus") in ("Rendering", "Ready") or p.IsRenderingInProgress():
         return {"esito": "in_corso", "job_id": job_id, "percentuale": st.get("CompletionPercentage"),
                 "mancano_s": round((st.get("EstimatedTimeRemainingInMs") or 0) / 1000)}
+    pagina = _torna_alla_pagina(info.get("pagina_prima"))
     cartella, nome_file = info["cartella"], info["nome_file"]
     candidati = [f for f in os.listdir(cartella) if f.startswith(nome_file)] if os.path.isdir(cartella) else []
     if st.get("JobStatus") != "Complete" or not candidati:
@@ -771,6 +885,7 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
         if tentativi:
             out["tentativi"] = tentativi
         out["coda_svuotata"] = _togli_dalla_coda(p, job_id)
+        out["pagina_resolve"] = pagina
         return out
     fmt = {}
     if not info.get("solo_audio"):
@@ -792,6 +907,7 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     if tentativi:
         out["tentativi"] = tentativi
     out["coda_svuotata"] = _togli_dalla_coda(p, job_id)
+    out["pagina_resolve"] = pagina
     if not out["coda_svuotata"]:
         out["nota"] = "Il job è rimasto nella coda del Deliver: non premere Render All (rifarebbe l'export)."
     return out

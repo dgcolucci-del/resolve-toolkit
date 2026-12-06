@@ -329,9 +329,14 @@ def render_di_prova(mark_in: int, mark_out: int, solo_audio: bool = False, nome_
 
 
 @comando
-def verifica_render_prova(file: str, tempi_s: list[float] | None = None) -> dict:
-    """Frame neri/fermi e fotogrammi estratti ai tempi indicati, da guardare."""
-    return audio.verifica_render_prova(file, tempi_s)
+def verifica_render_prova(file: str, tempi_s: list[float] | None = None, serie_da_s: float = -1,
+                          serie_a_s: float = -1) -> dict:
+    """Frame neri/fermi e fotogrammi estratti ai tempi indicati (con luma, saturazione e pixel al limite di
+    ciascuno), da guardare. serie_da_s/serie_a_s: misura TUTTI i fotogrammi del tratto e segnala quelli in
+    bianco e nero, bianchi o neri (flash di 1-2 frame)."""
+    da = serie_da_s if serie_da_s >= 0 else None
+    a = serie_a_s if serie_a_s >= 0 else None
+    return audio.verifica_render_prova(file, tempi_s, da, a)
 
 
 # ================================================================ parlato e musica
@@ -484,10 +489,28 @@ def registra_misure_audio(voce_lufs: float, voce_pulita: bool, fonte: str, music
 
 
 @comando
-def chiudi_audio(file_mix: str) -> dict:
-    """Cancello audio: misure traccia registrate, voce pulita, mix −14 LUFS / −1 dBTP misurato sul file.
-    Se il mix è fuori obiettivo indica Input Gain e Ceiling del Limiter sul Bus 1."""
-    return lavoro.chiudi_audio(audio.misura_loudness(file_mix))
+def chiudi_audio(file_mix: str, nome_timeline: str = "") -> dict:
+    """Cancello audio: misure traccia registrate, voce pulita, mix −14 LUFS / −1 dBTP misurato sul file e
+    (dalla 0.2.16) SFX che emergono di almeno 3 dB sopra la musica sui colpi. file_mix = render della timeline
+    INTERA. Se il mix è fuori obiettivo indica Input Gain e Ceiling del Limiter sul Bus 1."""
+    out = lavoro.chiudi_audio(audio.misura_loudness(file_mix))
+    try:
+        sfx = misure_audio.controllo_sfx(file_mix, nome_timeline or None)
+    except ErroreToolkit as e:
+        sfx = {"esito": "non_misurato", "motivo": str(e)}
+    out["sfx"] = sfx
+    if sfx.get("esito") == "sfx_coperti":
+        out["esito"] = "aperto"
+        out["problemi"] = list(out.get("problemi") or []) + sfx["problemi"]
+    return out
+
+
+@comando
+def controllo_sfx(file: str, nome_timeline: str = "", soglia_db: float = 3.0) -> dict:
+    """Ogni SFX si sente sopra la musica? Su un render della timeline INTERA: RMS sull'attacco di ogni clip delle
+    tracce audio diverse dalla musica contro i 0,4 s prima. Sotto soglia_db = coperto. Da fare SEMPRE dopo
+    l'Audio Assistant (mette gli SFX a −15)."""
+    return misure_audio.controllo_sfx(file, nome_timeline or None, soglia_db)
 
 
 @comando
