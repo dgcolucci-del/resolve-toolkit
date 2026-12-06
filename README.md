@@ -12,11 +12,11 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 - **Autocalibrazione e sondaggio:** convenzioni dell'API misurate al primo uso, funzioni disponibili controllate su ogni Mac.
 - **Registro e passaggi:** ogni comando finisce in `~/Library/Logs/ResolveToolkit/`. A fine fase `scrivi_passaggio` lascia lo stato per la chat successiva.
 
-## Comandi (59)
+## Comandi (61)
 
 | Area | Comandi |
 |---|---|
-| Avvio | `avvio_reel`, `sondaggio_api`, `regole_diego`, `elenca_timeline`, `stato_timeline` |
+| Avvio | `avvio_reel`, `registra_skill_caricate`, `apri_pagina`, `sondaggio_api`, `regole_diego`, `elenca_timeline`, `stato_timeline` |
 | Montaggio | `inserisci_clip`, `sostituisci_clip`, `backup_timeline`, `analizza_parlato`, `proposta_tagli`, `monta_parlato`, `monta_sequenza`, `timeline_alternative`, `trascrivi`, `fotogrammi_ai_tagli` |
 | Color | `stato_color`, `uniformita_color`, `registra_controllo_scope`, `segna_modifica_color`, `color_completa`, `assegna_gruppo_colore` |
 | Grafiche | `mappa_zone`, `frame_righe_sottotitoli`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font`, `codifica_overlay`, `stato_overlay` |
@@ -26,6 +26,22 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 | Verifica | `render_di_prova`, `verifica_render_prova`, `controllo_consegna` |
 | Export | `render_sicuro` (solo con le parole di Diego; di default nella radice del reel; formato/codec/profilo/tag colore, es. MP4 H.265 Main10 2160x3840), `stato_render` |
 | Lavoro | `elenca_file_creati`, `pulisci_progetto`, `sposta_nel_cestino`, `elimina_timeline_copie`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+
+## Novità 0.2.17 (6 dic 2026, errori del REEL 021 Prato Pescheria)
+
+- `avvio_reel` controlla le impostazioni del progetto e le riporta come `avvisi_impostazioni`, da far decidere a Diego:
+  - fps della timeline diversi dallo standard di export (25);
+  - cache di render spenta (con Fusion e Film Look Creator serve "smart");
+  - loudness meter tarato su -23 invece di -14;
+  - timeline a 1080x1920 con master 4K: gli overlay in codice vanno preparati a 2160x3840.
+- Girato e timeline a fps diversi: `inserisci_clip` e `monta_sequenza` si BLOCCANO finché Diego non decide. Se accetta, `avvio_reel(fps_diversi_confermati=<sue parole>)`. Nel REEL 021 l'avviso c'era, ma si è montato lo stesso: girato 25p su timeline a 30, master a 30 fps con un frame doppio ogni 5.
+- `stato_render` ricorda il risultato. Una chiamata interrotta dal ponte aveva già chiuso il render di prova e tolto il job dalla coda: la chiamata successiva rispondeva "bloccato" con il file finito lì. Se il job non c'è più ma il file è stato scritto dopo l'avvio e non cresce, il render è considerato completato.
+- `importa_asset` rifiuta un file già presente nel media pool. L'overlay riscritto con lo stesso nome in Resolve restava vecchio (cache): la nuova versione va salvata con un nome nuovo (`_v2`, `_C2`) e messa in timeline con `sostituisci_clip`.
+- `pulisci_progetto` toglie dal media pool le clip dei file spostati nel Cestino (`clip_tolte_dal_media_pool`). Nel REEL 021 erano rimaste offline e si sono tolte a mano.
+- `elenca_file_creati` mostra in `in_claude_da_pulire` cosa toglierebbe la pulizia. Prima elencava 17 render registrati, la pulizia ne ha tolti 83.
+- `mappa_zone` cerca anche dove c'è scritto qualcosa senza leggerlo (Apple Vision, zone di testo su un ritaglio ingrandito). Il logo PRATO ricamato sulla felpa ora diventa un riquadro "scritta" (viola nelle anteprime). Nuovo `foglio_fascia`: un'unica immagine con la fascia dei sottotitoli di ogni fotogramma analizzato, da guardare prima di montare.
+- Nuovo `apri_pagina`: cambia pagina via API e verifica. I click in background sul pulsante Deliver e sulla scheda Audio venivano ignorati.
+- Nuovo `registra_skill_caricate`: registra le skill caricate davvero e risponde con le mancanti rispetto al protocollo. `render_sicuro` riporta le skill non registrate (`skill_non_registrate`). Dopo una compattazione della chat vanno ricaricate e registrate di nuovo.
 
 ## Novità 0.2.16 (6 dic 2026, errori del REEL 004 Palazzo41)
 

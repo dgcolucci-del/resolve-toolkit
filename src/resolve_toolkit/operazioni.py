@@ -185,6 +185,13 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
     if fps_tl and fps_clip and abs(fps_tl - fps_clip) > 0.01:
         fps_diversi = True
         attesa_durata = round((fine_sorgente - inizio_sorgente) * fps_tl / fps_clip)
+        # 0.2.17 (6 dic 2026, REEL 021): avvio_reel segnalava 25p su timeline a 30, ma si è montato lo stesso e
+        # il master è uscito a 30 fps con un frame doppio ogni 5. Ora si blocca finché Diego non decide.
+        from .avvio import fps_confermati
+        if not fissa and tipo != "audio" and t.GetName() not in fps_confermati():
+            raise ErroreToolkit(f"BLOCCATO: '{nome_clip}' è a {fps_clip:g} fps e la timeline '{t.GetName()}' a "
+                                f"{fps_tl:g}. Chiedi a Diego: timeline nuova agli fps del girato, oppure "
+                                "avvio_reel(fps_diversi_confermati=<sue parole>). Niente inserito.")
     media_type = {"video": 1, "audio": 2}.get(tipo)
     # 4 dic 2026 (TruccaBimbi): overlay su V4 con solo 3 tracce video -> Resolve ha restituito un item vuoto e
     # il comando è morto con un TypeError. Le tracce mancanti si aggiungono vuote prima di inserire.
@@ -751,6 +758,7 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
     # versione di Resolve non la conosce, il render parte lo stesso e la spunta finisce tra i controlli manuali.
     multipass_ok = bool(multipass) and bool(p.SetRenderSettings({"MultiPassEncode": True}))
 
+    t_avvio = time.time()
     job, partito = _avvia(p)
     tentativi = 1
     if not partito:
@@ -764,6 +772,7 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
         raise ErroreToolkit("Il render non parte nemmeno con un job nuovo. Non premere Render nella coda: avvisa Diego.")
 
     lavoro_info = {"job_id": job, "cartella": cartella_render, "nome_file": nome_file, "solo_audio": solo_audio,
+                   "avviato": t_avvio,
                    "pagina_prima": pagina_prima,
                    "estrai_audio_in": cartella if solo_audio else None,
                    "atteso": {"larghezza": larghezza or None, "altezza": altezza or None,
@@ -863,6 +872,11 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
         info = None
     if not info:
         raise ErroreToolkit(f"Job {job_id} non avviato dal toolkit.")
+    # 0.2.17 (6 dic 2026, REEL 021): una chiamata a stato_render interrotta dal ponte era arrivata in fondo
+    # (file trovato, job tolto dalla coda); la chiamata dopo trovava lo stato {} e rispondeva "bloccato" con il
+    # file finito lì. Il risultato si salva nel registro dei job e si restituisce di nuovo.
+    if info.get("risultato"):
+        return {**info["risultato"], "nota_ripetuta": "risultato già registrato: render concluso prima"}
     st = p.GetRenderJobStatus(job_id) or {}
     if st.get("JobStatus") in ("Rendering", "Ready") or p.IsRenderingInProgress():
         return {"esito": "in_corso", "job_id": job_id, "percentuale": st.get("CompletionPercentage"),
@@ -870,6 +884,9 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     pagina = _torna_alla_pagina(info.get("pagina_prima"))
     cartella, nome_file = info["cartella"], info["nome_file"]
     candidati = [f for f in os.listdir(cartella) if f.startswith(nome_file)] if os.path.isdir(cartella) else []
+    if not st and candidati and _file_render_finito(os.path.join(cartella, candidati[-1]), info):
+        # job sparito dalla coda (tolto da una chiamata precedente o da Diego) ma file finito dopo l'avvio
+        st = {"JobStatus": "Complete", "nota": "job non più in coda: completamento letto dal file"}
     if st.get("JobStatus") != "Complete" or not candidati:
         raise ErroreToolkit(f"Render non completato: stato {st}, file trovati {candidati}.")
     file = os.path.join(cartella, sorted(candidati, key=lambda f: os.path.getmtime(os.path.join(cartella, f)))[-1])
@@ -886,6 +903,7 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
             out["tentativi"] = tentativi
         out["coda_svuotata"] = _togli_dalla_coda(p, job_id)
         out["pagina_resolve"] = pagina
+        _salva_job({**info, "risultato": out})
         return out
     fmt = {}
     if not info.get("solo_audio"):
@@ -910,4 +928,38 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     out["pagina_resolve"] = pagina
     if not out["coda_svuotata"]:
         out["nota"] = "Il job è rimasto nella coda del Deliver: non premere Render All (rifarebbe l'export)."
+    _salva_job({**info, "risultato": out})
     return out
+
+
+def _file_render_finito(path: str, info: dict) -> bool:
+    """Il file è stato scritto DOPO l'avvio del job e non cresce più (due letture a 1 s)."""
+    try:
+        if info.get("avviato") and os.path.getmtime(path) < info["avviato"] - 1:
+            return False
+        a = os.path.getsize(path)
+        time.sleep(1)
+        return a > 0 and os.path.getsize(path) == a
+    except OSError:
+        return False
+
+
+PAGINE = ("media", "cut", "edit", "fusion", "color", "fairlight", "deliver")
+
+
+def apri_pagina(pagina: str) -> dict:
+    """0.2.17 (6 dic 2026, REEL 021): il click in background sul pulsante Deliver e sulla scheda Audio non
+    faceva niente; si cambia pagina via API e si rilegge."""
+    pagina = pagina.strip().lower()
+    if pagina not in PAGINE:
+        raise ErroreToolkit(f"Pagina '{pagina}' sconosciuta: {PAGINE}.")
+    r = resolve()
+    prima = r.GetCurrentPage()
+    if prima != pagina:
+        if not r.OpenPage(pagina):
+            raise ErroreToolkit(f"Resolve ha rifiutato il cambio pagina verso '{pagina}'.")
+        time.sleep(ATTESA_PAGINA_S)
+    dopo = r.GetCurrentPage()
+    if dopo != pagina:
+        raise ErroreToolkit(f"Chiesta la pagina '{pagina}', Resolve è su '{dopo}'.")
+    return {"esito": "ok", "prima": prima, "pagina": dopo}

@@ -106,7 +106,15 @@ def elenca_file_creati(tutti: bool = False, nome_timeline: str | None = None) ->
             non_usati = file_di_lavoro_non_usati(reel)
         except Exception:  # noqa: BLE001 - senza Resolve: solo l'elenco registrato
             non_usati = []
+    anteprima = {}
+    if reel:
+        try:
+            anteprima = anteprima_pulizia(nome_timeline)
+        except Exception:  # noqa: BLE001
+            anteprima = {}
     return {"esito": "ok", "progetto": reel or "tutti", "totale_file": len(presenti),
+            # 0.2.17 (REEL 021): l'elenco mostrava 17 render registrati, la pulizia ne ha tolti 83
+            "in_claude_da_pulire": anteprima,
             "totale_mb": round(sum(e["byte"] for e in presenti) / 1e6, 1),
             "per_cartella": dict(per_cartella), "file": presenti[:MAX_VOCI_ELENCO],
             "troncato": len(presenti) > MAX_VOCI_ELENCO,
@@ -244,6 +252,57 @@ def _file_usati_dal_progetto() -> set[str]:
     return usati
 
 
+def clip_media_pool_per_percorso() -> dict:
+    """{percorso assoluto: [MediaPoolItem, ...]} di tutto il media pool (cartelle comprese)."""
+    out = {}
+    pila = [progetto().GetMediaPool().GetRootFolder()]
+    while pila:
+        c = pila.pop()
+        if c is None:
+            continue
+        for mpi in c.GetClipList() or []:
+            try:
+                f = mpi.GetClipProperty("File Path") or ""
+            except Exception:  # noqa: BLE001
+                f = ""
+            if f:
+                out.setdefault(os.path.abspath(f), []).append(mpi)
+        pila.extend(c.GetSubFolderList() or [])
+    return out
+
+
+def _togli_dal_media_pool(percorsi: list[str]) -> list[str]:
+    """0.2.17 (6 dic 2026, REEL 021): dopo la pulizia nel media pool restavano le clip dei file spostati nel
+    Cestino (overlay vecchi, logo v1), offline, da togliere a mano. Si tolgono quelle che nessuna timeline usa."""
+    tolte = []
+    try:
+        per_percorso = clip_media_pool_per_percorso()
+        items = [m for f in percorsi for m in per_percorso.get(os.path.abspath(f), [])]
+        if items and progetto().GetMediaPool().DeleteClips(items):
+            tolte = [m.GetName() for m in items]
+    except Exception:  # noqa: BLE001 - la pulizia dei file resta valida anche se questo passo fallisce
+        pass
+    return tolte
+
+
+def anteprima_pulizia(nome_timeline: str | None = None) -> dict:
+    """Cosa toglierebbe pulisci_progetto, senza toccare niente (per l'elenco da mostrare a Diego)."""
+    from .operazioni import cartella_claude_progetto
+    c = cartella_claude_progetto(nome_timeline)
+    if not c or not os.path.isdir(c):
+        return {"cartella": c, "file": 0, "mb": 0.0, "esempi": []}
+    usati = _file_usati_dal_progetto()
+    via, byte = [], 0
+    for r, _, files in os.walk(c):
+        for f in files:
+            pf = os.path.abspath(os.path.join(r, f))
+            if pf in usati or pf.lower().endswith(SORGENTI_GRAFICHE):
+                continue
+            via.append(os.path.relpath(pf, c))
+            byte += os.path.getsize(pf) if os.path.isfile(pf) else 0
+    return {"cartella": c, "file": len(via), "mb": round(byte / 1e6, 1), "esempi": sorted(via)[:40]}
+
+
 def pulisci_progetto(conferma_diego: str, definitivo: bool = False, nome_timeline: str | None = None) -> dict:
     """Pulizia della SOLA cartella <reel>/_claude del progetto aperto (render di prova, frame, sequenze, log).
     29 nov 2026 (REEL 026): sposta_nel_cestino rifiutava i file non registrati (immagini di misura, sequenze PNG
@@ -298,9 +357,11 @@ def pulisci_progetto(conferma_diego: str, definitivo: bool = False, nome_timelin
     mancano_usati = [f for f in tenuti if f in usati and not os.path.exists(f)]
     if rimasti or mancano_usati:
         raise ErroreToolkit(f"Pulizia incompleta: ancora presenti {rimasti[:5]}, usati spariti {mancano_usati[:5]}.")
+    tolte_media_pool = _togli_dal_media_pool(da_togliere)
     return {"esito": "ok", "cartella": c, "modo": modo, "file": len(da_togliere),
             "mb_liberati": round(byte / 1e6, 1), "tenuti_perche_usati": len(tenuti),
-            "tenuti": [os.path.relpath(f, c) for f in tenuti][:50]}
+            "tenuti": [os.path.relpath(f, c) for f in tenuti][:50],
+            "clip_tolte_dal_media_pool": tolte_media_pool}
 
 
 # ---------------------------------------------------------------- archivio asset e salvataggio
@@ -314,6 +375,13 @@ def importa_asset(percorsi: list[str], cartella_media_pool: str = "") -> dict:
     mancanti = [p for p in percorsi if not os.path.exists(p)]
     if mancanti:
         raise ErroreToolkit(f"File non trovati (Diego li ha già scaricati?): {mancanti}")
+    # 0.2.17 (6 dic 2026, REEL 021): l'overlay dei sottotitoli corretto, riscritto con lo STESSO nome, in
+    # Resolve mostrava ancora la versione vecchia (cache). Un file già nel media pool non si reimporta: la
+    # nuova versione va salvata con un nome nuovo (_v2, _C2) e messa in timeline con sostituisci_clip.
+    gia = [p_ for p_ in percorsi if os.path.abspath(p_) in clip_media_pool_per_percorso()]
+    if gia:
+        raise ErroreToolkit(f"Già nel media pool: {gia}. Se il file è stato riscritto, Resolve mostra la versione "
+                            "vecchia: salva la nuova con un nome nuovo (es. _v2) e usa sostituisci_clip.")
     mp = progetto().GetMediaPool()
     if cartella_media_pool:
         radice = mp.GetRootFolder()
@@ -466,3 +534,35 @@ def chiudi_audio(misura_mix_file: dict) -> dict:
         from .misure_audio import suggerisci_limiter
         out["suggerimento_master"] = suggerisci_limiter(misura_mix_file)
     return out
+
+
+# ---------------------------------------------------------------- skill caricate (protocollo §1)
+
+FILE_SKILL = "skill_caricate.json"
+
+
+def registra_skill_caricate(skill: list[str]) -> dict:
+    """0.2.17 (6 dic 2026, REEL 021: "verifica che stiamo usando tutti i plugin e le metodologie"): dopo la
+    compattazione della chat molte skill del protocollo non erano più caricate e nessuno se ne accorgeva.
+    Si registra cosa è stato caricato davvero; render_sicuro e controllo_consegna riportano le mancanti."""
+    try:
+        nome = progetto().GetName()
+    except Exception:  # noqa: BLE001
+        nome = "senza_progetto"
+    norm = sorted({x.split(":")[-1].strip() for x in skill if x.strip()})
+    d = _json_leggi(os.path.join(CARTELLA, FILE_SKILL), {})
+    d[nome] = {"ora": time.strftime("%Y-%m-%d %H:%M"), "skill": norm}
+    _json_scrivi(os.path.join(CARTELLA, FILE_SKILL), d)
+    mancanti = skill_mancanti(nome)
+    return {"esito": "ok" if not mancanti else "incompleto", "progetto": nome, "registrate": norm,
+            "mancanti": mancanti}
+
+
+def skill_mancanti(nome_progetto: str | None = None) -> list[str]:
+    if nome_progetto is None:
+        try:
+            nome_progetto = progetto().GetName()
+        except Exception:  # noqa: BLE001
+            return []
+    reg = _json_leggi(os.path.join(CARTELLA, FILE_SKILL), {}).get(nome_progetto, {}).get("skill", [])
+    return [x for x in regole()["skill_avvio"] if x not in reg]

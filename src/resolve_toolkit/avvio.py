@@ -44,7 +44,57 @@ def _uguali(a, b) -> bool:
         return False
 
 
-def avvio_reel(cliente: str = "") -> dict:
+FILE_FPS = "fps_confermati.json"
+
+
+def fps_confermati() -> dict:
+    return lavoro._json_leggi(os.path.join(lavoro.CARTELLA, FILE_FPS), {})
+
+
+def timeline_fps_ok(t) -> tuple[bool, list[str]]:
+    """True se il girato video della timeline ha gli stessi fps della timeline, oppure se Diego ha confermato
+    di lavorare così (avvio_reel con fps_diversi_confermati). Restituisce anche gli fps diversi."""
+    diversi = [f for f in _fps_sorgenti(t) if not _uguali(f, t.GetSetting("timelineFrameRate"))]
+    if not diversi:
+        return True, []
+    return t.GetName() in fps_confermati(), diversi
+
+
+def _controlla_impostazioni(p, corrente) -> tuple[dict, list[str]]:
+    """0.2.17 (6 dic 2026, REEL 021): impostazioni che hanno fatto perdere tempo o qualità. Solo avvisi da
+    riportare a Diego: si cambiano solo col suo via."""
+    att = regole().get("impostazioni_progetto", {})
+    lette, avvisi = {}, []
+
+    def leggi(k):
+        try:
+            v = p.GetSetting(k)
+        except Exception:  # noqa: BLE001
+            v = None
+        lette[k] = v
+        return v
+
+    fps_tl = leggi("timelineFrameRate")
+    if att.get("fps_standard") and fps_tl not in (None, "") and not _uguali(fps_tl, att["fps_standard"]):
+        avvisi.append(f"Timeline del progetto a {fps_tl} fps: lo standard di export di Diego è "
+                      f"{att['fps_standard']:g} fps. Resolve esporta solo agli fps della timeline: deciderlo ORA.")
+    cache = leggi("perfRenderCacheMode")
+    if att.get("render_cache") and cache not in (None, "") and str(cache).lower() != att["render_cache"]:
+        avvisi.append(f"Cache di render '{cache}': con Fusion e Film Look Creator conviene '{att['render_cache']}'.")
+    meter = leggi("limitAudioMeterLUFS")
+    if att.get("lufs_meter") is not None and meter not in (None, "") and not _uguali(meter, att["lufs_meter"]):
+        avvisi.append(f"Loudness meter tarato su {meter} LUFS: il target di Diego è {att['lufs_meter']:g}.")
+    w, h = leggi("timelineResolutionWidth"), leggi("timelineResolutionHeight")
+    rm = att.get("risoluzione_master")
+    if rm and w and h and (int(float(w)), int(float(h))) != tuple(rm):
+        avvisi.append(f"Timeline {w}x{h}, master {rm[0]}x{rm[1]}: il girato viene ricalcolato, ma comp Fusion e "
+                      f"overlay fatti a {w}x{h} vengono ingranditi. Overlay in codice da preparare a {rm[0]}x{rm[1]}.")
+    return lette, avvisi
+
+
+def avvio_reel(cliente: str = "", fps_diversi_confermati: str = "") -> dict:
+    """fps_diversi_confermati: parole di Diego che accettano di montare con girato e timeline a fps diversi.
+    Senza, inserisci_clip e monta_sequenza si bloccano su quelle timeline (6 dic 2026, REEL 021)."""
     p = progetto()
     problemi, controlli = [], {}
 
@@ -77,11 +127,21 @@ def avvio_reel(cliente: str = "") -> dict:
         diversi = [f for f in sorgenti if not _uguali(f, fps_tl)]
         timeline.append({"nome": t.GetName(), "fps": fps_tl, "fps_sorgenti": sorgenti, "fps_diversi": diversi})
         if diversi:
-            problemi.append(f"Timeline '{t.GetName()}' a {fps_tl} fps con clip a {diversi} fps: frame persi (test 13 nov).")
+            if fps_diversi_confermati.strip():
+                conf = fps_confermati()
+                conf[t.GetName()] = {"parole_diego": fps_diversi_confermati.strip(), "fps_timeline": fps_tl,
+                                     "fps_girato": diversi}
+                lavoro._json_scrivi(os.path.join(lavoro.CARTELLA, FILE_FPS), conf)
+            if t.GetName() not in fps_confermati():
+                problemi.append(f"Timeline '{t.GetName()}' a {fps_tl} fps con girato a {diversi} fps: frame doppi o "
+                                "frame persi e master agli fps sbagliati (13 nov, REEL 021). Chiedi a Diego: o timeline "
+                                "nuova agli fps del girato, o avvio_reel con fps_diversi_confermati = sue parole. "
+                                "Finché non decide, inserisci_clip e monta_sequenza sono bloccati qui.")
     controlli["timeline"] = timeline
     corrente = p.GetCurrentTimeline()
     controlli["timeline_corrente"] = corrente.GetName() if corrente else None
     controlli["pagina"] = resolve().GetCurrentPage()
+    controlli["impostazioni"], avvisi = _controlla_impostazioni(p, corrente)
 
     sondato = config.leggi().get("api_disponibili")
     if not sondato:
@@ -91,8 +151,10 @@ def avvio_reel(cliente: str = "") -> dict:
     return {
         "esito": "ok" if not problemi else "da_risolvere",
         "problemi": problemi,
+        "avvisi_impostazioni": avvisi,
         "controlli": controlli,
         "skill_da_caricare": regole()["skill_avvio"],
+        "dopo_aver_caricato_le_skill": "registra_skill_caricate(elenco delle skill caricate davvero)",
         "file_cliente": f"/areas/{cliente}.md" if cliente else "identificare il cliente dal progetto e leggere /areas/<cliente>.md",
         "da_fare_a_schermo": ["scope agganciati nella pagina Color sul PHL (mai flottanti)",
                               "partire dalla timeline già montata da Diego, non dal girato completo"],

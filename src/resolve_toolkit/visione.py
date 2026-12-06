@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import sys
 
-Box = dict  # {"x": px, "y": px (dall'alto), "w": px, "h": px, "tipo": "viso"|"testo", "testo": str}
+Box = dict  # {"x": px, "y": px (dall'alto), "w": px, "h": px, "tipo": "viso"|"testo"|"scritta", "testo": str}
 
 
 def _vision(path: str) -> list[Box] | None:
@@ -72,3 +72,55 @@ def rileva(path: str) -> dict:
     if boxes is not None:
         return {"motore": "OpenCV (solo visi)", "box": boxes, "testo_rilevato": False}
     return {"motore": "nessuno", "box": [], "testo_rilevato": False}
+
+
+def scritte_nella_fascia(path: str, y0: float, y1: float, ingrandimento: float = 2.0) -> list[Box] | None:
+    """0.2.17 (6 dic 2026, REEL 021): il logo PRATO ricamato sulla felpa non veniva letto dall'OCR (lettere
+    stilizzate, pesciolino al posto della A) e i sottotitoli ci sono finiti sopra in 6 righe. Qui si cerca
+    solo DOVE c'è scritto qualcosa (VNDetectTextRectanglesRequest, senza leggerlo), su un ritaglio della fascia
+    ingrandito, così anche i loghi piccoli e ricamati diventano riquadri "scritta". y0/y1 in pixel del file.
+    None = Apple Vision non disponibile (non è un "nessuna scritta")."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import Quartz  # type: ignore
+        import Vision  # type: ignore
+        from Foundation import NSURL  # type: ignore
+    except ImportError:
+        return None
+    import os
+    import tempfile
+    from PIL import Image
+    img = Image.open(path).convert("RGB")
+    W, H = img.size
+    y0, y1 = max(0, int(y0)), min(H, int(y1))
+    if y1 - y0 < 10:
+        return []
+    crop = img.crop((0, y0, W, y1))
+    crop = crop.resize((int(W * ingrandimento), int((y1 - y0) * ingrandimento)), Image.LANCZOS)
+    fd, tmp = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    try:
+        crop.save(tmp)
+        src = Quartz.CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(tmp), None)
+        cg = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None) if src is not None else None
+        if cg is None:
+            return None
+        req = Vision.VNDetectTextRectanglesRequest.alloc().init()
+        handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cg, None)
+        ok, _ = handler.performRequests_error_([req], None)
+        if not ok:
+            return None
+        cw, ch = W, y1 - y0
+        out = []
+        for o in req.results() or []:
+            bb = o.boundingBox()
+            x, y, w, h = bb.origin.x, bb.origin.y, bb.size.width, bb.size.height
+            out.append({"x": x * cw, "y": y0 + (1 - y - h) * ch, "w": w * cw, "h": h * ch,
+                        "tipo": "scritta", "testo": ""})
+        return out
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass

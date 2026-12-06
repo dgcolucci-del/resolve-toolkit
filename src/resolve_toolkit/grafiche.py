@@ -41,8 +41,45 @@ def box_affidabili(boxes: list[dict]) -> list[dict]:
             lettere = sum(ch.isalnum() for ch in (b.get("testo") or ""))
             if lettere < 3 or b["h"] > ALTEZZA_MAX_TESTO_PX:
                 continue
+        if b.get("tipo") == "scritta":  # 0.2.17: zone di testo non lette (loghi ricamati)
+            if b["h"] < 12 or b["w"] < 20 or b["h"] > ALTEZZA_MAX_TESTO_PX:
+                continue
         tenuti.append(b)
     return tenuti
+
+
+def _sovrapposti(a: dict, b: dict) -> bool:
+    return not (a["x"] + a["w"] < b["x"] or b["x"] + b["w"] < a["x"] or
+                a["y"] + a["h"] < b["y"] or b["y"] + b["h"] < a["y"])
+
+
+def unisci_scritte(boxes: list[dict], scritte: list[dict]) -> list[dict]:
+    """Aggiunge le zone "scritta" che non coincidono già con un testo letto dall'OCR."""
+    testi = [b for b in boxes if b.get("tipo") == "testo"]
+    return boxes + [s for s in scritte if not any(_sovrapposti(s, t) for t in testi)]
+
+
+def foglio_fascia(frame_png: list[tuple[int, str]], W: int, H: int, y0: int, y1: int, out: str,
+                  per_riga: int = 6) -> str | None:
+    """Un'unica immagine con la fascia dei sottotitoli di ogni fotogramma analizzato (ritaglio y0-y1), da
+    guardare PRIMA di montare: loghi ricamati e scritte piccole che il riconoscimento non vede (REEL 021)."""
+    if not frame_png:
+        return None
+    larg = 270
+    alt = max(1, int((y1 - y0) * larg / W))
+    righe = (len(frame_png) + per_riga - 1) // per_riga
+    foglio = Image.new("RGB", (per_riga * larg, righe * (alt + 18)), (20, 20, 20))
+    d = ImageDraw.Draw(foglio)
+    for k, (fr, path) in enumerate(frame_png):
+        try:
+            img = Image.open(path).convert("RGB").resize((W, H)).crop((0, y0, W, y1)).resize((larg, alt))
+        except OSError:
+            continue
+        x, y = (k % per_riga) * larg, (k // per_riga) * (alt + 18)
+        foglio.paste(img, (x, y + 18))
+        d.text((x + 4, y + 3), str(fr), fill=(255, 220, 0))
+    foglio.save(out)
+    return out
 
 
 def fasce_libere(boxes: list[dict], H: int | None = None, margine: float | None = None) -> list[list[float]]:
@@ -89,7 +126,7 @@ def _anteprima(path_frame, boxes, W, H, out):
     d.rectangle([0, 0, sz["lato_sinistro_px"], H], fill=(255, 0, 0, 40))
     d.rectangle([W - sz["lato_destro_px"], 0, W, H], fill=(255, 0, 0, 40))
     for b in boxes:
-        colore = (255, 200, 0, 255) if b["tipo"] == "viso" else (0, 200, 255, 255)
+        colore = {"viso": (255, 200, 0, 255), "scritta": (255, 60, 200, 255)}.get(b["tipo"], (0, 200, 255, 255))
         d.rectangle([b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"]], outline=colore, width=5)
     img.save(out)
     return out
@@ -173,6 +210,7 @@ def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, tra
     extra = sorted({inizio_tl + int(x) for x in (frame or [])})
     items = t.GetItemListInTrack("video", traccia) or []
     continua_da = None
+    frame_fascia = []
     spente = _nascondi_tracce(t, _tracce_sopra(t, traccia)) if nascondi_tracce_sopra else []
     try:
         for i, item in enumerate(items, start=1):
@@ -191,7 +229,13 @@ def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, tra
                 w_img, h_img = Image.open(p).size
                 r = visione.rileva(p)
                 motori.add(r["motore"])
-                bx = box_affidabili(_scala_box(r["box"], w_img, h_img, W, H))
+                sz_ = regole()["safe_zone"]
+                scritte = visione.scritte_nella_fascia(p, sz_["alto_px"] * h_img / H, sz_["basso_px"] * h_img / H)
+                if scritte is not None:
+                    motori.add("Apple Vision zone di testo")
+                tutti = _scala_box(r["box"], w_img, h_img, W, H)
+                bx = box_affidabili(unisci_scritte(tutti, _scala_box(scritte or [], w_img, h_img, W, H)))
+                frame_fascia.append((fr - inizio_tl, p))
                 bx = _filtra_testi_ignorati(bx, testi_da_ignorare or [])
                 boxes_clip += [{**x, "frame": fr} for x in bx]
                 fasce_clip.append(fasce_libere(bx))
@@ -208,12 +252,19 @@ def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, tra
                             "riaccenderle a mano (pagina Edit, icona della traccia).")
     comune = intersezione_fasce([c["fasce_libere"] for c in per_clip])
     testo_ok = "Apple Vision" in motori
+    sz_ = regole()["safe_zone"]
+    y_f0 = int(comune[-1][0]) - 80 if comune else int(sz_["basso_px"]) - 420
+    y_f1 = int(comune[-1][1]) + 30 if comune else int(sz_["basso_px"]) + 30
+    foglio = foglio_fascia(frame_fascia, W, H, max(0, y_f0), min(H, y_f1),
+                           os.path.join(cartella, f"foglio_fascia_{da_clip:03d}.png"))
+    if foglio:
+        registra_file(foglio, "foglio fascia sottotitoli")
     with open(file_mappa, "w") as fm:
         json.dump({"clip": per_clip, "motore": sorted(motori)}, fm)
     if continua_da:
         return {"esito": "parziale", "fatte": len(per_clip), "totale": len(items), "continua_da": continua_da,
                 "prossimo_passo": f"richiama mappa_zone con da_clip={continua_da} (stessi frame e testi)",
-                "tracce_spente_e_riaccese": spente, "clip": per_clip}
+                "tracce_spente_e_riaccese": spente, "clip": per_clip, "foglio_fascia": foglio}
     return {
         "esito": "ok",
         "fps": t.GetSetting("timelineFrameRate"),
@@ -224,6 +275,9 @@ def mappa_zone(nome_timeline: str | None = None, campioni_per_clip: int = 3, tra
         "clip": per_clip,
         "da_confermare_a_occhio": "loghi ricamati e scritte piccole" if testo_ok else
                                   "SCRITTE E LOGHI NON RILEVATI (manca Apple Vision): guardare tutte le anteprime",
+        "foglio_fascia": foglio,
+        "prossimo_passo": "guardare foglio_fascia (fascia dei sottotitoli di ogni fotogramma) prima di montare: "
+                          "riquadri viola = zone di testo non lette (loghi ricamati)",
     }
 
 

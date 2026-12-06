@@ -45,6 +45,11 @@ PREDEFINITE = {
     },
     # B-roll: sempre raffiche a tempo (preferenze); durata massima di una clip B-roll in battiti
     "broll": {"battiti_max_per_clip": 2},
+    # Impostazioni del progetto da controllare all'avvio (6 dic 2026, REEL 021 Prato Pescheria: girato 25p su
+    # timeline a 30 con retime "nearest", master a 30 invece di 25; cache di render spenta con Fusion pesante;
+    # meter tarato su -23 EBU invece di -14). Si chiede a Diego prima di cambiarle.
+    "impostazioni_progetto": {"fps_standard": 25.0, "render_cache": "smart", "lufs_meter": -14.0,
+                              "risoluzione_master": [2160, 3840]},
     # Percorsi
     "archivio_asset": "/Volumes/Tokiro 01/SFX",  # dall'8 nov 2026
     # 20 nov 2026: overlay e grafiche del reel stanno nella cartella del progetto (es. REEL 003/_claude)

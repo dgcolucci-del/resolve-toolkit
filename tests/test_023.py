@@ -173,12 +173,19 @@ def test_inserisci_clip_su_traccia_che_non_esiste(ambiente):
     assert len(t.tracce["video"]) == 4 and out["tracce_aggiunte"] == ["video 2", "video 3", "video 4"]
 
 
-def test_inserisci_clip_25p_su_timeline_30(ambiente, tmp_path):
+def test_inserisci_clip_25p_su_timeline_30(ambiente, tmp_path, monkeypatch):
     """4 dic 2026 (Tessa): girato 25p su timeline a 30 fps. Durata riscalata, nessuna calibrazione toccata."""
     r, t = ambiente()
     t.fps = 30
     mpi = FintoMPI("C7927.MP4", fps="25")
     r.p.radice.clip.append(mpi)
+    from resolve_toolkit import avvio, lavoro
+    monkeypatch.setattr(lavoro, "CARTELLA", str(tmp_path / "tk"))
+    # 0.2.17 (REEL 021): senza la decisione di Diego l'inserimento a fps diversi è bloccato
+    with pytest.raises(Exception, match="BLOCCATO"):
+        operazioni.inserisci_clip(fotografia()["impronta"], "C7927.MP4", 12, 81, 2, 0, tipo="video")
+    t.tracce["video"][0][0].mpi = mpi
+    avvio.avvio_reel(fps_diversi_confermati="Diego: va bene a 30")
     prima = calibrazione.leggi()
     out = operazioni.inserisci_clip(fotografia()["impronta"], "C7927.MP4", 12, 81, 2, 0, tipo="video")
     assert out["esito"] == "ok" and out["durata"] == round(69 * 30 / 25)

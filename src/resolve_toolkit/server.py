@@ -27,6 +27,11 @@ ISTRUZIONI = (
     "di Diego. 4) Color: si corregge solo nella pagina Color guardando gli scope sul PHL; dopo ogni ritocco "
     "segna_modifica_color, dopo ogni controllo registra_controllo_scope. 5) Nessuno stile fisso: grafiche, "
     "effetti e sottotitoli nuovi per ogni reel (controlla_novita). 6) A fine fase scrivi_passaggio. "
+    "7) Dopo avvio_reel carica TUTTE le skill elencate e registrale con registra_skill_caricate (anche dopo "
+    "una compattazione della chat); riporta a Diego gli avvisi sulle impostazioni del progetto. "
+    "8) Per cambiare pagina usa apri_pagina (i click in background su Resolve vengono ignorati). "
+    "9) Overlay riscritto: nome nuovo (_v2) + sostituisci_clip, mai sovrascrivere lo stesso file. "
+    "10) Sottotitoli: guarda foglio_fascia di mappa_zone prima di montare (loghi ricamati). "
     "Rispondi a Diego sempre in italiano."
 )
 
@@ -118,13 +123,17 @@ def render_sicuro(nome_file: str, conferma_diego: str, cartella: str = "", prese
     multipass=True prova a impostare Multi-pass; audio_kbps si verifica sul file (l'API non lo scrive).
     A fine render il file viene confrontato con risoluzione, profilo, bitrate e audio chiesti.
     Se dura più di ~55 s risponde "in_corso" con job_id: poi stato_render."""
-    return operazioni.render_sicuro(cartella, nome_file, conferma_diego, preset, bitrate,
-                                    None if mark_in < 0 else mark_in, None if mark_out < 0 else mark_out,
-                                    solo_audio, formato, codec, larghezza, altezza,
-                                    nome_timeline=nome_timeline or None, profilo=profilo,
-                                    tag_colore=tag_colore, tag_gamma=tag_gamma,
-                                    multipass=multipass, audio_kbps=audio_kbps,
-                                    deliver_verificato=deliver_verificato, fps_confermati=fps_confermati)
+    out = operazioni.render_sicuro(cartella, nome_file, conferma_diego, preset, bitrate,
+                                   None if mark_in < 0 else mark_in, None if mark_out < 0 else mark_out,
+                                   solo_audio, formato, codec, larghezza, altezza,
+                                   nome_timeline=nome_timeline or None, profilo=profilo,
+                                   tag_colore=tag_colore, tag_gamma=tag_gamma,
+                                   multipass=multipass, audio_kbps=audio_kbps,
+                                   deliver_verificato=deliver_verificato, fps_confermati=fps_confermati)
+    mancanti = lavoro.skill_mancanti()
+    if mancanti:
+        out["skill_non_registrate"] = mancanti  # 0.2.17: metodologie non caricate (registra_skill_caricate)
+    return out
 
 
 @comando
@@ -163,10 +172,29 @@ def controllo_consegna(file: str, larghezza: int = 1080, altezza: int = 1920,
 # ================================================================ avvio, configurazione, regole
 
 @comando
-def avvio_reel(cliente: str = "") -> dict:
-    """PRIMO comando di ogni reel: fps timeline/girato, cartella media, progetto salvato, skill da
-    caricare, file cliente, passaggio della chat precedente. Finché ci sono problemi non montare."""
-    return avvio.avvio_reel(cliente)
+def avvio_reel(cliente: str = "", fps_diversi_confermati: str = "") -> dict:
+    """PRIMO comando di ogni reel: fps timeline/girato, impostazioni del progetto (fps standard, cache di render,
+    meter LUFS, risoluzione per gli overlay), cartella media, progetto salvato, skill da caricare, file cliente,
+    passaggio della chat precedente. Finché ci sono problemi non montare.
+    Girato e timeline a fps diversi: inserisci_clip/monta_sequenza restano BLOCCATI finché Diego non decide;
+    se accetta, richiamare con fps_diversi_confermati = sue parole. Gli avvisi sulle impostazioni vanno
+    riportati a Diego: si cambiano solo col suo via."""
+    return avvio.avvio_reel(cliente, fps_diversi_confermati)
+
+
+@comando
+def registra_skill_caricate(skill: list[str]) -> dict:
+    """Dopo aver caricato le skill con lo strumento Skill: elenco di quelle caricate DAVVERO in questa chat.
+    Risponde con le mancanti rispetto al protocollo. Dopo una compattazione della chat ricaricarle e registrarle
+    di nuovo. render_sicuro riporta le skill non registrate."""
+    return lavoro.registra_skill_caricate(skill)
+
+
+@comando
+def apri_pagina(pagina: str) -> dict:
+    """Cambia pagina di Resolve via API (media, cut, edit, fusion, color, fairlight, deliver) e verifica.
+    In background i click sulle pagine e sulle schede di Resolve vengono ignorati (REEL 021): usare questo."""
+    return operazioni.apri_pagina(pagina)
 
 
 @comando
