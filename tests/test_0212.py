@@ -126,4 +126,4 @@ def test_trascrizioni_nella_radice_del_reel():
 
 def test_versione():
     from resolve_toolkit import __version__
-    assert __version__ == "0.2.17"
+    assert __version__ == "0.2.18"

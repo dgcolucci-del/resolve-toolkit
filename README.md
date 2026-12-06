@@ -27,6 +27,10 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 | Export | `render_sicuro` (solo con le parole di Diego; di default nella radice del reel; formato/codec/profilo/tag colore, es. MP4 H.265 Main10 2160x3840), `stato_render` |
 | Lavoro | `elenca_file_creati`, `pulisci_progetto`, `sposta_nel_cestino`, `elimina_timeline_copie`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
 
+## Novità 0.2.18 (6 dic 2026, primo reel Mister Holiday)
+
+- `avvio_reel(fps_diversi_confermati=...)` vale anche per tutto il progetto, quindi per le timeline ancora da creare (`timeline_alternative`, `monta_sequenza`). Nel progetto nuovo Disneyland Paris, senza timeline, la conferma dei 30 fps con girato a 25p non veniva registrata e le riprese restavano bloccate.
+
 ## Novità 0.2.17 (6 dic 2026, errori del REEL 021 Prato Pescheria)
 
 - `avvio_reel` controlla le impostazioni del progetto e le riporta come `avvisi_impostazioni`, da far decidere a Diego:

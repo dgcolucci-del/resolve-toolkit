@@ -203,3 +203,16 @@ def test_mappa_zone_usa_le_zone_di_testo_e_produce_il_foglio(ambiente, monkeypat
     assert any(b["tipo"] == "scritta" for b in clip["box"])
     assert "Apple Vision zone di testo" in out["motore"]
     assert out["foglio_fascia"] and Image.open(out["foglio_fascia"]).size[0] > 0
+
+
+def test_conferma_fps_vale_per_le_timeline_nuove_del_progetto(ambiente):
+    """0.2.18: progetto nuovo, Diego sceglie 30 fps prima che esista una timeline."""
+    r, t, reel = ambiente
+    r.p.timeline.clear(); r.p.corrente = None
+    avvio.avvio_reel("mister-holiday", fps_diversi_confermati="Diego: 30 fps come il prompt")
+    nuova = r.p.mp.CreateEmptyTimeline("DISNEY_RIPRESE")
+    nuova.fps = "30"
+    r.p.corrente = nuova
+    out = operazioni.inserisci_clip(fotografia("DISNEY_RIPRESE")["impronta"], "C7806.MP4", 0, 50, 1, 0,
+                                    nome_timeline="DISNEY_RIPRESE")
+    assert out["esito"] == "ok"

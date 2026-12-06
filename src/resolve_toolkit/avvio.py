@@ -51,13 +51,25 @@ def fps_confermati() -> dict:
     return lavoro._json_leggi(os.path.join(lavoro.CARTELLA, FILE_FPS), {})
 
 
+def fps_diverso_confermato(t) -> bool:
+    """Diego ha accettato fps diversi per questa timeline o per tutto il progetto (0.2.18: anche per le
+    timeline ancora da creare, es. timeline_alternative e monta_sequenza su un progetto nuovo)."""
+    conf = fps_confermati()
+    if t is not None and t.GetName() in conf:
+        return True
+    try:
+        return f"progetto:{progetto().GetName()}" in conf
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def timeline_fps_ok(t) -> tuple[bool, list[str]]:
     """True se il girato video della timeline ha gli stessi fps della timeline, oppure se Diego ha confermato
     di lavorare così (avvio_reel con fps_diversi_confermati). Restituisce anche gli fps diversi."""
     diversi = [f for f in _fps_sorgenti(t) if not _uguali(f, t.GetSetting("timelineFrameRate"))]
     if not diversi:
         return True, []
-    return t.GetName() in fps_confermati(), diversi
+    return fps_diverso_confermato(t), diversi
 
 
 def _controlla_impostazioni(p, corrente) -> tuple[dict, list[str]]:
@@ -99,6 +111,14 @@ def avvio_reel(cliente: str = "", fps_diversi_confermati: str = "") -> dict:
     problemi, controlli = [], {}
 
     nome = p.GetName()
+    if fps_diversi_confermati.strip():
+        # 0.2.18 (6 dic 2026, Mister Holiday): progetto nuovo senza timeline, Diego ha scelto 30 fps con girato
+        # a 25p; la conferma valeva solo per timeline già esistenti e timeline_alternative restava bloccato.
+        conf = fps_confermati()
+        conf[f"progetto:{nome}"] = {"parole_diego": fps_diversi_confermati.strip(),
+                                    "fps_progetto": (p.GetSetting("timelineFrameRate") if hasattr(p, "GetSetting")
+                                                     else None)}
+        lavoro._json_scrivi(os.path.join(lavoro.CARTELLA, FILE_FPS), conf)
     controlli["progetto"] = nome
     if nome in NOMI_NON_SALVATI:
         problemi.append("Progetto mai salvato: nome e cartella li decide Diego prima di salvare.")
@@ -132,7 +152,7 @@ def avvio_reel(cliente: str = "", fps_diversi_confermati: str = "") -> dict:
                 conf[t.GetName()] = {"parole_diego": fps_diversi_confermati.strip(), "fps_timeline": fps_tl,
                                      "fps_girato": diversi}
                 lavoro._json_scrivi(os.path.join(lavoro.CARTELLA, FILE_FPS), conf)
-            if t.GetName() not in fps_confermati():
+            if not fps_diverso_confermato(t):
                 problemi.append(f"Timeline '{t.GetName()}' a {fps_tl} fps con girato a {diversi} fps: frame doppi o "
                                 "frame persi e master agli fps sbagliati (13 nov, REEL 021). Chiedi a Diego: o timeline "
                                 "nuova agli fps del girato, o avvio_reel con fps_diversi_confermati = sue parole. "

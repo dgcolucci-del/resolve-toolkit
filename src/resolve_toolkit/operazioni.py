@@ -187,8 +187,8 @@ def inserisci_clip(impronta: str, nome_clip: str, inizio_sorgente: int, fine_sor
         attesa_durata = round((fine_sorgente - inizio_sorgente) * fps_tl / fps_clip)
         # 0.2.17 (6 dic 2026, REEL 021): avvio_reel segnalava 25p su timeline a 30, ma si è montato lo stesso e
         # il master è uscito a 30 fps con un frame doppio ogni 5. Ora si blocca finché Diego non decide.
-        from .avvio import fps_confermati
-        if not fissa and tipo != "audio" and t.GetName() not in fps_confermati():
+        from .avvio import fps_diverso_confermato
+        if not fissa and tipo != "audio" and not fps_diverso_confermato(t):
             raise ErroreToolkit(f"BLOCCATO: '{nome_clip}' è a {fps_clip:g} fps e la timeline '{t.GetName()}' a "
                                 f"{fps_tl:g}. Chiedi a Diego: timeline nuova agli fps del girato, oppure "
                                 "avvio_reel(fps_diversi_confermati=<sue parole>). Niente inserito.")
