@@ -68,7 +68,10 @@ def rileva(path: str) -> dict:
     boxes = _vision(path)
     if boxes is not None:
         return {"motore": "Apple Vision", "box": boxes, "testo_rilevato": True}
-    boxes = _opencv(path)
+    try:
+        boxes = _opencv(path)
+    except Exception:  # noqa: BLE001 - classificatore mancante o immagine illeggibile: nessun motore
+        boxes = None
     if boxes is not None:
         return {"motore": "OpenCV (solo visi)", "box": boxes, "testo_rilevato": False}
     return {"motore": "nessuno", "box": [], "testo_rilevato": False}

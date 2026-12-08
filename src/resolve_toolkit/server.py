@@ -14,8 +14,8 @@ try:  # mcp 2.x
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server
 
-from . import (audio, avvio, color, config, effetti, grafiche, lavoro, misure_audio, montaggio, musica,
-               operazioni, overlay, registro, regole, stato)
+from . import (audio, avvio, color, config, consegne, effetti, grafiche, lavoro, misure_audio, mix, montaggio,
+               musica, operazioni, overlay, registro, regole, sottotitoli, stato)
 from .connessione import ErroreToolkit
 
 ISTRUZIONI = (
@@ -32,6 +32,11 @@ ISTRUZIONI = (
     "8) Per cambiare pagina usa apri_pagina (i click in background su Resolve vengono ignorati). "
     "9) Overlay riscritto: nome nuovo (_v2) + sostituisci_clip, mai sovrascrivere lo stesso file. "
     "10) Sottotitoli: guarda foglio_fascia di mappa_zone prima di montare (loghi ricamati). "
+    "11) Prove: render_di_prova è leggero di default e fa il provino da solo; qualita='piena' solo per la color. "
+    "12) Voce da trascrivere: trascrivi_timeline (mai render + estrazione a mano). Testo da correggere: "
+    "correggi_parole; grafica da rifare: rigenera_overlay + stato_overlay(importa=True) (script in _claude/sorgenti). "
+    "13) Musica sotto la voce: prepara_audio. Color con prompt: controllo_schema_nodi su tutte le clip prima di "
+    "farla vedere. Master: render_sicuro senza controllo a vista (si controlla da solo). WhatsApp: export_whatsapp. "
     "Rispondi a Diego sempre in italiano."
 )
 
@@ -112,17 +117,15 @@ def render_sicuro(nome_file: str, conferma_diego: str, cartella: str = "", prese
                   profilo: str = "", tag_colore: str = "", tag_gamma: str = "",
                   multipass: bool = False, audio_kbps: int = 0, deliver_verificato: bool = False,
                   fps_confermati: float = 0) -> dict:
-    """Render con la sequenza verificata. SOLO su richiesta esplicita: conferma_diego = sue parole.
-    PRIMA del master (dalla 0.2.15, errori del REEL 005): deliver_verificato=True solo dopo aver GUARDATO nel
-    Deliver Force sizing/Force debayer spuntati e Audio Normalization spenta; fps_confermati = fps confermati
-    da Diego (devono essere quelli della timeline). Tag colore di default Rec.709 / Rec.709 (file bt709).
-    cartella vuota = RADICE DEL REEL (il master va sempre lì, anche se un prompt dice Desktop).
-    mark_in/mark_out in frame relativi (-1 = tutta la timeline). 4K verticale: formato="mp4", codec="H265",
-    profilo="Main10", larghezza=2160, altezza=3840, bitrate=75000 (tag colore: lasciare vuoti = Rec.709/Rec.709).
-    preset vuoto = nessun preset caricato. Force sizing/debayer, Entropy e keyframe vanno spuntati a mano nel Deliver.
-    multipass=True prova a impostare Multi-pass; audio_kbps si verifica sul file (l'API non lo scrive).
-    A fine render il file viene confrontato con risoluzione, profilo, bitrate e audio chiesti.
-    Se dura più di ~55 s risponde "in_corso" con job_id: poi stato_render."""
+    """Export del master. SOLO su richiesta esplicita: conferma_diego = sue parole ("esporta" = subito, con
+    quello che c'è in timeline, senza rifare niente prima).
+    Senza formato/codec/preset usa lo STANDARD MASTER di Diego: MP4 H.264 High 2160x3840, ~120 Mbit/s, Rec.709,
+    AAC 48 kHz, fps della timeline (fps_confermati = 0 -> quelli della timeline; se il prompt fissa altri fps e
+    la timeline è diversa, si ferma e lo dice). cartella vuota = RADICE DEL REEL.
+    0.2.19: NON serve più guardare il Deliver (deliver_verificato è ignorato): il file viene controllato da solo
+    a fine render (controllo_automatico: risoluzione, fps, codec, tag bt709, AAC 48 kHz, -14 LUFS ±0,5, -1 dBTP).
+    mark_in/mark_out in frame relativi (-1 = tutta la timeline). Se dura più di ~55 s risponde "in_corso"
+    con job_id: poi stato_render (che fa anche il controllo)."""
     out = operazioni.render_sicuro(cartella, nome_file, conferma_diego, preset, bitrate,
                                    None if mark_in < 0 else mark_in, None if mark_out < 0 else mark_out,
                                    solo_audio, formato, codec, larghezza, altezza,
@@ -349,11 +352,16 @@ def smart_reframe(impronta: str, indici: list[int], traccia: int = 1, nome_timel
 
 @comando
 def render_di_prova(mark_in: int, mark_out: int, solo_audio: bool = False, nome_timeline: str = "",
-                    cartella: str = "") -> dict:
-    """Render di CONTROLLO di un tratto (frame relativi) in <progetto>/_claude, dove si può aprire e misurare.
-    Non è una consegna. solo_audio=True fa un video leggero 540x960 con audio PCM (non spegne mai Export Video).
-    Per misurare SOLO l'audio è più veloce misura_tracce_audio (copie con il video spento)."""
-    return operazioni.render_di_prova(mark_in, mark_out, solo_audio, nome_timeline or None, cartella)
+                    cartella: str = "", qualita: str = "leggera", provino: bool = True,
+                    fotogrammi_provino: int = 12) -> dict:
+    """Render di CONTROLLO di un tratto (frame relativi) in <reel>/_claude/prove. Non è una consegna.
+    qualita="leggera" (default, 540x960 a 4 Mbit/s: per tagli, grafiche, sottotitoli, audio; circa 10 volte più
+    piccola e veloce della piena) | "piena" (1080x1920: solo per giudicare color e nitidezza).
+    provino=True: a fine render un foglio unico (<prova>_provino.jpg) con fotogrammi_provino fotogrammi + i
+    numeri di ognuno: guardarlo con Read. Le prove vecchie si tolgono con pulisci_prove (col via di Diego).
+    Per misurare SOLO l'audio è più veloce misura_tracce_audio; per la voce da trascrivere: trascrivi_timeline."""
+    return operazioni.render_di_prova(mark_in, mark_out, solo_audio, nome_timeline or None, cartella,
+                                      qualita, provino, fotogrammi_provino)
 
 
 @comando
@@ -607,7 +615,9 @@ def codifica_overlay(cartella_png: str, nome_file: str, fps: float = 25.0, carte
 
 @comando
 def stato_overlay(job_id: str, importa: bool = False, cartella_media_pool: str = "") -> dict:
-    """Fine codifica overlay: controlla alfa, frame, fps e dimensioni; importa=True lo mette nel media pool."""
+    """Fine codifica overlay (codifica_overlay o rigenera_overlay): controlla alfa, frame, fps e dimensioni;
+    importa=True lo mette nel media pool (convertito in ProRes se serve) e, se rigenera_overlay aveva
+    id_clip_da_sostituire, lo SOSTITUISCE in timeline nello stesso passo."""
     return overlay.stato_overlay(job_id, importa, cartella_media_pool)
 
 
@@ -648,6 +658,80 @@ def controlla_novita(sottotitoli: str, effetti: list[str], transizioni: list[str
 def registra_stile(cliente: str, reel: str, sottotitoli: str, effetti: list[str], transizioni: list[str]) -> dict:
     """A reel consegnato: registra stile sottotitoli, effetti e transizioni usati."""
     return lavoro.registra_stile(cliente, reel, sottotitoli, effetti, transizioni)
+
+
+# ================================================================ 0.2.19: voce, testo, grafiche, audio, consegne
+
+@comando
+def trascrivi_timeline(nome_timeline: str = "", tracce_voce: list[int] | None = None, testo_corretto: str = "",
+                       job_id: str = "") -> dict:
+    """Trascrive la VOCE della timeline montata, senza render ed estrazioni a mano: copia temporanea con le sole
+    tracce voce (default [1]) e video spento, render leggero, WAV in <reel>/_claude/trascrizioni, whisper in coda
+    (la coda avanza da sola). Richiamare con job_id finché esito "ok" (testo + tempi parola dall'inizio timeline).
+    testo_corretto (di Diego o letto nel video, mai inventato): a fine trascrizione fa anche correggi_parole."""
+    return sottotitoli.trascrivi_timeline(nome_timeline or None, tracce_voce, testo_corretto, job_id)
+
+
+@comando
+def correggi_parole(file_trascrizione: str, testo_corretto: str) -> dict:
+    """Testo giusto allineato ai tempi della trascrizione (difflib): scrive <reel>/_claude/sorgenti/
+    <nome>_parole_vN.json per rigenera_overlay e riporta ogni cambio (da far vedere a Diego)."""
+    return sottotitoli.correggi_parole(file_trascrizione, testo_corretto)
+
+
+@comando
+def rigenera_overlay(script: str, nome_uscita: str, file_parole: str = "", larghezza: int = 0, altezza: int = 0,
+                     fps: float = 0, id_clip_da_sostituire: str = "", nome_timeline: str = "",
+                     argomenti: list[str] | None = None) -> dict:
+    """Rigenera sottotitoli/logo/card SUL MAC con lo script del reel (in <reel>/_claude/sorgenti), già alla
+    risoluzione del master (default 2160x3840) e agli fps della timeline, in background; nome con versione
+    nuova (_v2...). Lo script riceve --uscita --larghezza --altezza --fps [--parole] e scrive un .mov con alfa.
+    Poi stato_overlay(job_id, importa=True): controlla, importa e (con id_clip_da_sostituire) sostituisce."""
+    return sottotitoli.rigenera_overlay(script, nome_uscita, file_parole, larghezza, altezza, fps,
+                                        id_clip_da_sostituire, nome_timeline or None, argomenti)
+
+
+@comando
+def prepara_audio(file_musica: str, file_voce: str, inizio_musica_s: float = 0.0, sfx_s: list[float] | None = None,
+                  sotto_voce_db: float = 14.0, risalita_db: float = 6.0, tasca_hz: float = 1500.0,
+                  tasca_db: float = -4.0, intaglio_db: float = -6.0) -> dict:
+    """Letto musicale su file (il volume delle clip non si cambia via API): musica sotto la voce di sotto_voce_db
+    mentre si parla, +risalita_db nelle pause, tasca a tasca_hz solo sul parlato, intaglio sui colpi SFX (tempi in
+    secondi di timeline). file_voce = voce come suona in timeline (WAV di trascrivi_timeline). Nuovo WAV in
+    "CLAUDE mix vN" accanto alla musica, misurato; poi importa_asset + sostituisci_clip (che ora legge la durata
+    dei WAV)."""
+    return mix.prepara_audio(file_musica, file_voce, inizio_musica_s, sfx_s, sotto_voce_db, risalita_db,
+                             tasca_hz, tasca_db, intaglio_db)
+
+
+@comando
+def controllo_schema_nodi(schema: list, nome_timeline: str = "", clip: str = "",
+                          schema_timeline: list | None = None) -> dict:
+    """Color con prompt: confronta TUTTE le clip con lo schema nodi del prompt (numero, nomi e ordine, strumenti
+    come "Color Space Transform", LUT) e segnala nodi mancanti, in più o fuori ordine. I valori dentro i nodi
+    (spazi colore, ruote) l'API non li legge: si controllano nella pagina Color con gli scope."""
+    return color.controllo_schema_nodi(schema, nome_timeline or None, clip, schema_timeline)
+
+
+@comando
+def export_whatsapp(file_master: str, conferma_diego: str, mb_max: float = 0.0) -> dict:
+    """Versione WhatsApp dal master già esportato (niente nuovo render): sotto mb_max (default 16 MB), picco audio
+    sotto -1 dBTP, 720x1280, stessi fps, bt709. Accanto al master come <nome>_WhatsApp.mp4. Solo su richiesta
+    esplicita di Diego (conferma_diego = sue parole). Riporta peso, LUFS e true peak misurati."""
+    return consegne.export_whatsapp(file_master, conferma_diego, mb_max)
+
+
+@comando
+def elenca_prove(nome_timeline: str = "") -> dict:
+    """Prove di render del reel aperto con il peso totale (da mostrare a Diego prima di pulisci_prove)."""
+    return consegne.elenca_prove(nome_timeline or None)
+
+
+@comando
+def pulisci_prove(conferma_diego: str, tieni: int = 2, nome_timeline: str = "") -> dict:
+    """Sposta nel Cestino le prove di render del reel aperto (e i provini), tenendo le ultime `tieni`.
+    Solo col via di Diego (conferma_diego = sue parole). Mai master, grafiche o girato."""
+    return consegne.pulisci_prove(conferma_diego, tieni, nome_timeline or None)
 
 
 def main() -> None:

@@ -129,8 +129,10 @@ def test_punch_in_e_divieti(ambiente):
     imp = fotografia()["impronta"]
     with pytest.raises(ErroreToolkit, match="taglia la testa"):
         effetti.applica_effetto(imp, 1, "punch_in", {"scala": 1.8, "da": 0, "a": 20}, visi=visi)
-    with pytest.raises(ErroreToolkit, match="servono i visi"):
-        effetti.applica_effetto(imp, 1, "punch_in", {"scala": 1.1})
+    # 0.2.19: senza visi li rileva da solo sulla clip (prima si fermava); "zoom" vale come "scala"
+    auto = effetti.applica_effetto(imp, 1, "punch_in", {"zoom": 1.05, "da": 0, "a": 20})
+    assert auto["dettaglio"]["visi_rilevati_auto"] is True
+    imp = fotografia()["impronta"]
     out = effetti.applica_effetto(imp, 1, "punch_in", {"scala": 1.15, "da": 0, "a": 20}, visi=visi)
     assert out["esito"] == "ok" and out["comp_salvate"]
     with pytest.raises(ErroreToolkit, match="vietato"):
@@ -168,8 +170,10 @@ def test_monta_parlato(ambiente):
     nuova = r.p.GetCurrentTimeline()
     v = nuova.GetItemListInTrack("video", 1)
     assert [(i.GetStart(), i.GetEnd()) for i in v] == [(90000, 90025), (90025, 90035)]
-    with pytest.raises(ErroreToolkit, match="Esiste già"):
-        montaggio.monta_parlato("C6594.MP4", [[0, 1]], "REEL 016 parlato")
+    # 0.2.19: nome già usato da una timeline piena -> _v2 (non si ferma e non tocca la prima)
+    di_nuovo = montaggio.monta_parlato("C6594.MP4", [[0, 1]], "REEL 016 parlato")
+    assert di_nuovo["timeline"] == "REEL 016 parlato_v2"
+    assert len(nuova.GetItemListInTrack("video", 1)) == 2
 
 
 # ---------------------------------------------------------------- musica

@@ -50,6 +50,12 @@ PREDEFINITE = {
     # meter tarato su -23 EBU invece di -14). Si chiede a Diego prima di cambiarle.
     "impostazioni_progetto": {"fps_standard": 25.0, "render_cache": "smart", "lufs_meter": -14.0,
                               "risoluzione_master": [2160, 3840]},
+    # Master (preferenze 29 nov 2026, dal suo export di PRATO_PESCHERIA_IMMACOLATA_4K_001.mp4): MP4 H.264 High,
+    # 2160x3840, circa 120 Mbit/s, Rec.709, AAC 48 kHz 320 kb/s, -14 LUFS / -1 dBTP, fps della timeline
+    "master": {"formato": "mp4", "codec": "H264", "profilo": "High", "larghezza": 2160, "altezza": 3840,
+               "bitrate_kbps": 120000, "audio_kbps": 320},
+    # Versione WhatsApp (0.2.19): sotto i 16 MB, picco sotto -1 dBTP
+    "whatsapp": {"mb_max": 16.0, "larghezza": 720, "altezza": 1280, "true_peak_max": -1.5, "audio_kbps": 128},
     # Percorsi
     "archivio_asset": "/Volumes/Tokiro 01/SFX",  # dall'8 nov 2026
     # 20 nov 2026: overlay e grafiche del reel stanno nella cartella del progetto (es. REEL 003/_claude)

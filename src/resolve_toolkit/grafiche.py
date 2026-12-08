@@ -403,7 +403,7 @@ def controllo_grafiche(frame: list[str]) -> dict:
     f = regole()["formato"]
     sz = regole()["safe_zone"]
     W, H = f["larghezza"], f["altezza"]
-    risultati, problemi, motore = [], [], set()
+    risultati, problemi, motore, dubbi = [], [], set(), []
     for path in frame:
         w_img, h_img = Image.open(path).size
         r = visione.rileva(path)
@@ -412,6 +412,16 @@ def controllo_grafiche(frame: list[str]) -> dict:
         visi = [b for b in bx if b["tipo"] == "viso"]
         testi = [b for b in bx if b["tipo"] == "testo"]
         for tb in testi:
+            # 0.2.19 (5 dic 2026, Piero Angela 005): 'Jii,' / 'Jli.,' (lettura sbagliata di un pezzo di grafica)
+            # segnalato 3 volte come testo fuori safe zone. Meno di 3 lettere = non è un testo leggibile.
+            # (box_affidabili ne toglie già con meno di 3 caratteri; questi ne hanno 3 ma non sono parole).
+            # Testi di 4 lettere o meno con punteggiatura/minuscole miste vanno a "dubbi": da guardare, non bloccano.
+            parola = str(tb.get("testo", ""))
+            lettere = sum(ch.isalpha() for ch in parola)
+            sospetto = lettere <= 4 and not (parola.strip(" .,!?").isupper() and parola.strip(" .,!?").isalpha())
+            if sospetto:
+                dubbi.append(f"{os.path.basename(path)}: '{parola}' (lettura incerta: guardare il frame)")
+                continue
             if tb["y"] < sz["alto_px"] or tb["y"] + tb["h"] > sz["basso_px"] \
                     or tb["x"] < sz["lato_sinistro_px"] or tb["x"] + tb["w"] > W - sz["lato_destro_px"]:
                 problemi.append(f"{os.path.basename(path)}: '{tb['testo']}' fuori safe zone")
@@ -422,7 +432,7 @@ def controllo_grafiche(frame: list[str]) -> dict:
         risultati.append({"frame": path, "testi": len(testi), "visi": len(visi)})
     affidabile = "Apple Vision" in motore
     return {"esito": ("ok" if not problemi else "da_correggere") if affidabile else "non_verificabile",
-            "problemi": problemi, "frame": risultati, "motore": sorted(motore),
+            "problemi": problemi, "dubbi": dubbi, "frame": risultati, "motore": sorted(motore),
             "nota": None if affidabile else "Senza Apple Vision il testo non si rileva: controllo a occhio obbligatorio."}
 
 

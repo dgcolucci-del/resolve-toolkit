@@ -214,7 +214,9 @@ def _risolvi_clip(t, riferimento: str) -> list:
         tr, i = int(m.group(1)), int(m.group(2))
         per_etichetta = [it for t_, i_, it in tutte if t_ == tr and i_ == i]
         if per_etichetta:
-            if per_etichetta[0].GetName() != m.group(3):
+            # 0.2.19 (5 dic 2026, Piero Angela 005): l'etichetta "V1_008_C7541" non combaciava con "C7541.MP4"
+            # (estensione) e segna_modifica_color si fermava: 28 minuti persi. Si confronta senza estensione.
+            if os.path.splitext(per_etichetta[0].GetName() or "")[0].lower() != os.path.splitext(m.group(3))[0].lower():
                 raise ErroreToolkit(f"In V{tr} posizione {i} c'è '{per_etichetta[0].GetName()}', non '{m.group(3)}': "
                                     "la timeline è cambiata, rifai uniformita_color.")
             return per_etichetta
@@ -350,3 +352,88 @@ def assegna_gruppo_colore(impronta: str, nome_gruppo: str, clip: list[str], crea
                 non_trovate.remove(it.GetName())
     return {"esito": "ok" if not non_trovate else "parziale", "assegnate": fatte, "non_trovate": non_trovate,
             "prossimo_passo": "lavorare sul nodo Group Post-Clip guardando gli scope a ogni passo"}
+
+
+# ---------------------------------------------------------------- schema nodi del prompt (0.2.19)
+
+def _n(s) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(s or "").lower())
+
+
+def _spec(nodo) -> dict:
+    if isinstance(nodo, str):
+        return {"etichetta": nodo, "strumenti": []}
+    return {"etichetta": nodo.get("etichetta") or nodo.get("nome") or "",
+            "strumenti": list(nodo.get("strumenti") or []), "lut": nodo.get("lut") or ""}
+
+
+def confronta_schema(nodi_letti: list[dict], schema: list) -> list[str]:
+    """Differenze tra i nodi letti da Resolve e lo schema del prompt: numero, ordine/nomi, strumenti, LUT."""
+    attesi = [_spec(x) for x in schema]
+    diff = []
+    if len(nodi_letti) != len(attesi):
+        diff.append(f"nodi {len(nodi_letti)} invece di {len(attesi)}")
+    for k, att in enumerate(attesi, start=1):
+        if k > len(nodi_letti):
+            diff.append(f"manca il nodo {k} '{att['etichetta']}'")
+            continue
+        letto = nodi_letti[k - 1]
+        if att["etichetta"] and _n(att["etichetta"]) not in _n(letto.get("etichetta")) \
+                and _n(letto.get("etichetta")) not in _n(att["etichetta"]):
+            diff.append(f"nodo {k}: '{letto.get('etichetta') or '(senza nome)'}' invece di '{att['etichetta']}'")
+        strumenti = [_n(x) for x in (letto.get("strumenti") or [])]
+        for s in att["strumenti"]:
+            if not any(_n(s) in x or x in _n(s) for x in strumenti if x):
+                diff.append(f"nodo {k} '{att['etichetta']}': manca lo strumento '{s}'")
+        if att.get("lut") and _n(att["lut"]) not in _n(letto.get("lut")):
+            diff.append(f"nodo {k} '{att['etichetta']}': LUT '{letto.get('lut') or 'nessuna'}' invece di '{att['lut']}'")
+    for k in range(len(attesi) + 1, len(nodi_letti) + 1):
+        diff.append(f"nodo {k} '{nodi_letti[k - 1].get('etichetta') or '(senza nome)'}' in più (non nel prompt)")
+    return diff
+
+
+def controllo_schema_nodi(schema: list, nome_timeline: str | None = None, clip: str = "",
+                          schema_timeline: list | None = None) -> dict:
+    """0.2.19 (7 dic 2026, REEL 028: color bocciata, nodi vuoti, valori cambiati, correzioni non previste).
+    Confronta OGNI clip (escluse grafiche e overlay) con lo schema dei nodi del prompt: quanti nodi, nomi e ordine,
+    strumenti dentro (es. "Color Space Transform"), LUT. schema = ["CST IN", "Bilanciamento", ...] oppure
+    [{"etichetta": "CST IN", "strumenti": ["Color Space Transform"]}, ...]. schema_timeline: nodi della timeline
+    (es. CST OUT), se l'API di questa versione li legge.
+    NON verificabile via API: i valori dentro i nodi (spazi colore del CST, ruote, curve): si controllano nella
+    pagina Color con gli scope, nodo per nodo, come dice il prompt."""
+    if not schema:
+        raise ErroreToolkit("Schema vuoto: copia nell'ordine i nodi del prompt.")
+    t = trova_timeline(nome_timeline)
+    scelte = set(it.GetUniqueId() for it in _risolvi_clip(t, clip)) if clip else None
+    per_clip, ok = [], 0
+    for tr, i, item in _clip_video(t):
+        if _e_overlay(item) or _e_grafica(item):
+            continue
+        if scelte is not None and item.GetUniqueId() not in scelte:
+            continue
+        cat = _catena(item)
+        if not cat.get("disponibile", True) or "nodi" not in cat:
+            per_clip.append({"clip": etichetta(tr, i, item), "differenze": ["nodi non leggibili via API"]})
+            continue
+        d = confronta_schema(cat["nodi"], schema)
+        if d:
+            per_clip.append({"clip": etichetta(tr, i, item), "differenze": d})
+        else:
+            ok += 1
+    out = {"esito": "ok" if not per_clip else "diverso_dal_prompt", "clip_conformi": ok,
+           "clip_diverse": per_clip,
+           "non_verificabile_via_api": ["valori dentro i nodi: spazi colore del CST, ruote, curve, qualifier"]}
+    if schema_timeline:
+        g = t.GetNodeGraph() if hasattr(t, "GetNodeGraph") else None
+        if not g:
+            out["timeline"] = "nodi della timeline non leggibili via API in questa versione: controllarli a vista"
+        else:
+            nodi = [{"nodo": n, "etichetta": g.GetNodeLabel(n) if hasattr(g, "GetNodeLabel") else None,
+                     "strumenti": g.GetToolsInNode(n) if hasattr(g, "GetToolsInNode") else None,
+                     "lut": g.GetLUT(n) if hasattr(g, "GetLUT") else None}
+                    for n in range(1, (g.GetNumNodes() or 0) + 1)]
+            dt = confronta_schema(nodi, schema_timeline)
+            out["timeline"] = dt or "conforme"
+            if dt:
+                out["esito"] = "diverso_dal_prompt"
+    return out

@@ -64,13 +64,14 @@ def _copia_per_misura(p, originale, nome: str, tracce_audio_tenute: list[int] | 
     return copia
 
 
-def _cancella_copie(p, nomi: list[str], originale_nome: str) -> list[str]:
+def _cancella_copie(p, nomi: list[str], originale_nome: str, prefisso: str = "") -> list[str]:
     """Cancella SOLO le copie create qui (nome con il prefisso) e torna sulla timeline di Diego."""
+    prefisso = prefisso or PREFISSO
     mp = p.GetMediaPool()
     da_cancellare = []
     for i in range(1, (p.GetTimelineCount() or 0) + 1):
         t = p.GetTimelineByIndex(i)
-        if t and t.GetName() in nomi and t.GetName().startswith(PREFISSO):
+        if t and t.GetName() in nomi and t.GetName().startswith(prefisso):
             da_cancellare.append(t)
     try:
         originale = trova_timeline(originale_nome)

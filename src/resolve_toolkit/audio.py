@@ -80,6 +80,17 @@ def trova_silenzi(path: str, soglia_db: float = -30.0, durata_min_s: float = 0.1
     return {"soglia_db": soglia_db, "durata_min_s": durata_min_s, "numero": len(silenzi), "silenzi": silenzi}
 
 
+def durata_s(path: str) -> float:
+    """Durata del file in secondi (ffprobe)."""
+    _controlla_file(path)
+    r = subprocess.run([_ffmpeg("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of",
+                        "default=nw=1:nk=1", path], capture_output=True, text=True, timeout=60)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
 def formato(path: str) -> dict:
     _controlla_file(path)
     r = subprocess.run([_ffmpeg("ffprobe"), "-v", "error", "-show_streams", "-show_format", "-of", "json", path],

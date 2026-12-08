@@ -37,6 +37,23 @@ def _file_timeline(t) -> list[str]:
     return out
 
 
+def _file_media_pool(p) -> list[str]:
+    out, pila = [], [p.GetMediaPool().GetRootFolder()]
+    while pila:
+        c = pila.pop()
+        if c is None:
+            continue
+        for mpi in c.GetClipList() or []:
+            try:
+                f = mpi.GetClipProperty("File Path") or ""
+            except Exception:  # noqa: BLE001
+                f = ""
+            if f and os.path.isabs(f):
+                out.append(os.path.abspath(f))
+        pila.extend(c.GetSubFolderList() or [])
+    return out
+
+
 def _uguali(a, b) -> bool:
     try:
         return abs(float(a) - float(b)) < 0.01
@@ -131,13 +148,17 @@ def avvio_reel(cliente: str = "", fps_diversi_confermati: str = "") -> dict:
     piene = {k: v for k, v in cartelle.items() if str(v).strip()}
     if piene:
         file_tl = _file_timeline(p.GetCurrentTimeline())
+        if not file_tl:
+            # 0.2.19: con la timeline vuota (progetto appena aperto) l'avviso "non verificabile" usciva a OGNI
+            # avvio (9 volte su 8 reel). Si verifica sui file del media pool.
+            file_tl = _file_media_pool(p)
         for k, v in piene.items():
             base = os.path.abspath(str(v)).rstrip("/") + "/"
             if file_tl and not any(f.startswith(base) for f in file_tl):
                 problemi.append(f"Cartella media '{v}' ({k}) non contiene i file della timeline: probabilmente "
                                 "ereditata dall'ultimo progetto (13 nov). Decidila con Diego.")
             elif not file_tl:
-                problemi.append(f"Cartella media '{v}': non verificabile (timeline senza file). Controllala con Diego.")
+                controlli["cartella_media_nota"] = f"'{v}': media pool vuoto, niente da confrontare (non è un problema)."
 
     timeline = []
     for i in range(1, p.GetTimelineCount() + 1):

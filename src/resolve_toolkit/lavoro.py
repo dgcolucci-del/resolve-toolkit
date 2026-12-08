@@ -126,6 +126,17 @@ def elenca_file_creati(tutti: bool = False, nome_timeline: str | None = None) ->
 
 
 SORGENTI_GRAFICHE = (".comp", ".setting", ".drfx")
+# 0.2.19 (7 dic 2026, REEL 028): pulisci_progetto aveva messo nel Cestino anche le trascrizioni e i sorgenti
+# delle grafiche (script e testi): per correggere i sottotitoli dopo andava rifatto tutto da capo.
+CARTELLE_DA_TENERE = {"trascrizioni", "sorgenti"}
+FILE_DA_TENERE = (".trascrizione.json", ".py", ".srt", "_parole.json", "_testo.json")
+
+
+def _da_tenere_sempre(pf: str, cartella_claude: str) -> bool:
+    rel = os.path.relpath(pf, cartella_claude).split(os.sep)
+    return any(x.lower() in CARTELLE_DA_TENERE for x in rel[:-1]) or pf.lower().endswith(FILE_DA_TENERE)
+
+
 CARTELLE_GRAFICHE = {"grafica", "grafiche", "graphics", "grafiche_reel"}
 ESTENSIONI_GRAFICHE = (".mov", ".mp4", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".psd")
 
@@ -278,8 +289,9 @@ def _togli_dal_media_pool(percorsi: list[str]) -> list[str]:
     try:
         per_percorso = clip_media_pool_per_percorso()
         items = [m for f in percorsi for m in per_percorso.get(os.path.abspath(f), [])]
+        nomi = [m.GetName() for m in items]  # 0.2.19: letti PRIMA (dopo DeleteClips davano [null, null])
         if items and progetto().GetMediaPool().DeleteClips(items):
-            tolte = [m.GetName() for m in items]
+            tolte = nomi
     except Exception:  # noqa: BLE001 - la pulizia dei file resta valida anche se questo passo fallisce
         pass
     return tolte
@@ -296,7 +308,7 @@ def anteprima_pulizia(nome_timeline: str | None = None) -> dict:
     for r, _, files in os.walk(c):
         for f in files:
             pf = os.path.abspath(os.path.join(r, f))
-            if pf in usati or pf.lower().endswith(SORGENTI_GRAFICHE):
+            if pf in usati or pf.lower().endswith(SORGENTI_GRAFICHE) or _da_tenere_sempre(pf, c):
                 continue
             via.append(os.path.relpath(pf, c))
             byte += os.path.getsize(pf) if os.path.isfile(pf) else 0
@@ -329,7 +341,7 @@ def pulisci_progetto(conferma_diego: str, definitivo: bool = False, nome_timelin
             # 4 dic 2026 (TruccaBimbi): un solo file usato (logo, raffica, overlay) bloccava TUTTA la pulizia e
             # Diego ha dovuto aspettare la pulizia a mano. Ora i file usati e i sorgenti delle grafiche
             # (.comp/.setting/.drfx) restano, il resto va via.
-            if pf in usati or pf.lower().endswith(SORGENTI_GRAFICHE):
+            if pf in usati or pf.lower().endswith(SORGENTI_GRAFICHE) or _da_tenere_sempre(pf, c):
                 tenuti.append(pf)
                 continue
             da_togliere.append(pf)
@@ -382,6 +394,10 @@ def importa_asset(percorsi: list[str], cartella_media_pool: str = "") -> dict:
     if gia:
         raise ErroreToolkit(f"Già nel media pool: {gia}. Se il file è stato riscritto, Resolve mostra la versione "
                             "vecchia: salva la nuova con un nome nuovo (es. _v2) e usa sostituisci_clip.")
+    percorsi, convertiti = prepara_per_resolve(percorsi)
+    gia = [p_ for p_ in percorsi if os.path.abspath(p_) in clip_media_pool_per_percorso()]
+    if gia:
+        raise ErroreToolkit(f"Già nel media pool: {gia}. Salva la nuova versione con un nome nuovo e usa sostituisci_clip.")
     mp = progetto().GetMediaPool()
     if cartella_media_pool:
         radice = mp.GetRootFolder()
@@ -389,8 +405,61 @@ def importa_asset(percorsi: list[str], cartella_media_pool: str = "") -> dict:
         dest = dest or mp.AddSubFolder(radice, cartella_media_pool)
         mp.SetCurrentFolder(dest)
     clip = mp.ImportMedia(percorsi) or []
-    return {"esito": "ok" if len(clip) == len(percorsi) else "parziale",
-            "importate": [c.GetName() for c in clip], "richieste": len(percorsi)}
+    out = {"esito": "ok" if len(clip) == len(percorsi) else "parziale",
+           "importate": [c.GetName() for c in clip], "richieste": len(percorsi)}
+    if convertiti:
+        out["convertiti_in_prores"] = convertiti
+    return out
+
+
+CODEC_VIDEO_OK = {"h264", "hevc", "prores", "dnxhd", "mjpeg"}
+ESTENSIONI_VIDEO = (".mov", ".mp4", ".m4v", ".mxf", ".avi", ".mkv", ".webm")
+
+
+def prepara_per_resolve(percorsi: list[str]) -> tuple[list[str], list[dict]]:
+    """0.2.19 (7 dic 2026, Disneyland): il render si è fermato due volte con "Error decoding full resolution
+    media for MG_logo_natale_A_v1.mov". Prima di importare, ogni video corto (overlay, logo, grafica) si decodifica
+    per intero; se il codec non è tra quelli che Resolve legge bene o la decodifica dà errori, si converte in
+    ProRes (4444 con alfa se c'è trasparenza, altrimenti 422 HQ) accanto all'originale e si importa quello."""
+    from . import audio
+    pronti, convertiti = [], []
+    for p_ in percorsi:
+        if not p_.lower().endswith(ESTENSIONI_VIDEO):
+            pronti.append(p_)
+            continue
+        try:
+            f = audio.formato(p_)
+        except Exception:  # noqa: BLE001
+            f = {}
+        codec = (f.get("codec_video") or "").lower()
+        if not codec:
+            pronti.append(p_)
+            continue
+        errori = ""
+        if (f.get("durata_s") or 0) <= 60:
+            r = subprocess.run([audio._ffmpeg(), "-v", "error", "-xerror", "-i", p_, "-map", "0:v:0", "-f", "null", "-"],
+                               capture_output=True, text=True, timeout=600)
+            errori = (r.stderr or "").strip() if r.returncode != 0 or r.stderr.strip() else ""
+        if codec in CODEC_VIDEO_OK and not errori:
+            pronti.append(p_)
+            continue
+        alfa = any(x in (f.get("pix_fmt") or "") for x in ("rgba", "argb", "bgra", "yuva", "gbrap", "ya"))
+        uscita = os.path.splitext(p_)[0] + "_prores.mov"
+        if os.path.exists(uscita):
+            raise ErroreToolkit(f"{os.path.basename(p_)} va convertito ma {os.path.basename(uscita)} esiste già: "
+                                "usare quello o un nome nuovo.")
+        cmd = [audio._ffmpeg(), "-y", "-v", "error", "-i", p_, "-c:v", "prores_ks",
+               "-profile:v", "4444" if alfa else "3", "-pix_fmt", "yuva444p10le" if alfa else "yuv422p10le",
+               "-c:a", "pcm_s24le", uscita]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        if r.returncode != 0 or not os.path.exists(uscita):
+            raise ErroreToolkit(f"{os.path.basename(p_)} non si legge bene ({codec}; {errori[:200]}) e la conversione "
+                                f"in ProRes è fallita: {r.stderr[-300:]}")
+        registra_file(uscita, "overlay convertito in ProRes per Resolve")
+        convertiti.append({"originale": p_, "importato": uscita, "codec_originale": codec,
+                           "motivo": errori[:200] or f"codec {codec} non affidabile in Resolve", "alfa": alfa})
+        pronti.append(uscita)
+    return pronti, convertiti
 
 
 def salva_progetto(nome_deciso_da_diego: str) -> dict:

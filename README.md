@@ -12,20 +12,35 @@ Collegamento tra Claude e DaVinci Resolve Studio, fatto per Diego Colucci. Le op
 - **Autocalibrazione e sondaggio:** convenzioni dell'API misurate al primo uso, funzioni disponibili controllate su ogni Mac.
 - **Registro e passaggi:** ogni comando finisce in `~/Library/Logs/ResolveToolkit/`. A fine fase `scrivi_passaggio` lascia lo stato per la chat successiva.
 
-## Comandi (61)
+## Comandi (79)
 
 | Area | Comandi |
 |---|---|
 | Avvio | `avvio_reel`, `registra_skill_caricate`, `apri_pagina`, `sondaggio_api`, `regole_diego`, `elenca_timeline`, `stato_timeline` |
-| Montaggio | `inserisci_clip`, `sostituisci_clip`, `backup_timeline`, `analizza_parlato`, `proposta_tagli`, `monta_parlato`, `monta_sequenza`, `timeline_alternative`, `trascrivi`, `fotogrammi_ai_tagli` |
-| Color | `stato_color`, `uniformita_color`, `registra_controllo_scope`, `segna_modifica_color`, `color_completa`, `assegna_gruppo_colore` |
-| Grafiche | `mappa_zone`, `frame_righe_sottotitoli`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font`, `codifica_overlay`, `stato_overlay` |
+| Montaggio | `inserisci_clip`, `sostituisci_clip`, `backup_timeline`, `analizza_parlato`, `proposta_tagli`, `monta_parlato`, `monta_sequenza`, `timeline_alternative`, `trascrivi`, `trascrivi_timeline`, `fotogrammi_ai_tagli` |
+| Color | `stato_color`, `uniformita_color`, `controllo_schema_nodi`, `registra_controllo_scope`, `segna_modifica_color`, `color_completa`, `assegna_gruppo_colore` |
+| Grafiche | `mappa_zone`, `frame_righe_sottotitoli`, `piano_sottotitoli`, `crea_titolo_fusion`, `controllo_grafiche`, `colori_overlay`, `verifica_font`, `codifica_overlay`, `correggi_parole`, `rigenera_overlay`, `stato_overlay` |
 | Effetti | `applica_effetto` (punch_in, shake, flash, whip, blur, glow, speed_ramp), `transizione` (whip, flash, zoom, blur), `salva_fusion`, `clip_orizzontali`, `smart_reframe` |
 | Musica | `analizza_brano`, `verifica_taglio_musica`, `piano_base`, `piano_raffica` |
-| Audio | `isolamento_voce`, `misura_loudness`, `trova_silenzi`, `livelli_nei_punti`, `controllo_sfx`, `misura_tracce_audio`, `stato_misure_tracce`, `suggerisci_limiter`, `registra_misure_audio`, `chiudi_audio` |
+| Audio | `prepara_audio`, `isolamento_voce`, `misura_loudness`, `trova_silenzi`, `livelli_nei_punti`, `controllo_sfx`, `misura_tracce_audio`, `stato_misure_tracce`, `suggerisci_limiter`, `registra_misure_audio`, `chiudi_audio` |
 | Verifica | `render_di_prova`, `verifica_render_prova`, `controllo_consegna` |
-| Export | `render_sicuro` (solo con le parole di Diego; di default nella radice del reel; formato/codec/profilo/tag colore, es. MP4 H.265 Main10 2160x3840), `stato_render` |
-| Lavoro | `elenca_file_creati`, `pulisci_progetto`, `sposta_nel_cestino`, `elimina_timeline_copie`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+| Export | `render_sicuro` (solo con le parole di Diego; standard master di default, controllo del file automatico), `stato_render`, `export_whatsapp` |
+| Lavoro | `elenca_file_creati`, `elenca_prove`, `pulisci_prove`, `pulisci_progetto`, `sposta_nel_cestino`, `elimina_timeline_copie`, `importa_asset`, `salva_progetto`, `scrivi_passaggio`, `leggi_passaggio`, `controlla_novita`, `registra_stile` |
+
+## Novità 0.2.19 (8 dic 2026, analisi dei registri 4-8 dic: 8 reel dalla 0.2.13 alla 0.2.18)
+
+Ordinate per tempo perso misurato nei registri.
+
+- **Prove di render** (143 prove, 60 intere, 9,85 GB, 96 min di solo render): `render_di_prova` è leggera di default (540x960, 4 Mbit/s, circa 10 volte più piccola) e va in `_claude/prove`; `qualita="piena"` solo per la color. A fine render fa da sola il **provino** (un foglio con 12 fotogrammi e i numeri di ognuno). Niente più preset "H.264 Master" (sul Mac non c'è: 4 prove bloccate). `elenca_prove` / `pulisci_prove` (col via di Diego, tiene le ultime 2).
+- **Color con prompt** (REEL 028, 4 h 40 di rifacimento): nuovo `controllo_schema_nodi`, confronta tutte le clip con lo schema dei nodi del prompt (numero, nomi, ordine, strumenti come il CST, LUT). I valori dentro i nodi l'API non li legge.
+- **Trascrizione** (14 trascrizioni da render a mano, circa 50 min; coda ferma 2 volte, 29 min): nuovo `trascrivi_timeline` (voce presa dalla timeline montata su una copia con le sole tracce voce, render leggero, WAV, whisper). La coda delle trascrizioni avanza da sola (`coda_lavoro`), non più solo quando si richiama `trascrivi`.
+- **`timeline_alternative`** (KeyError 'nome_clip' in 3 reel su 3): accetta le voci di `analizza_parlato` (`clip`, `battuta`, `segmenti_s`), la clip intera senza tempi, i nomi senza estensione; controlla tutto PRIMA di creare la timeline (niente timeline vuote che bloccano il secondo tentativo).
+- **`sostituisci_clip` sui WAV** ("Non leggo la durata", 3 volte; 77 timeline archiviate dai ripieghi): durata da Frames, poi Duration, poi dal file con ffprobe.
+- **Musica sotto la voce** (preparata a mano 3 volte): nuovo `prepara_audio` (musica N dB sotto la voce mentre si parla, risalita nelle pause, tasca a 1,5 kHz sul parlato, intaglio sugli SFX), WAV in "CLAUDE mix vN", misurato.
+- **Sottotitoli e loghi** (11 rifatti): `correggi_parole` (testo giusto sui tempi di whisper, con l'elenco dei cambi) e `rigenera_overlay` (lo script del reel gira SUL MAC, già a 2160x3840, in background, versione nuova `_vN`); `stato_overlay(importa=True)` importa e sostituisce in un passo. Niente file grandi da spostare.
+- **Master** (REEL 028 e TruccaBimbi usciti fuori dal Toolkit): `render_sicuro` non chiede più il controllo a vista del Deliver; senza formato usa lo standard master di Diego (MP4 H.264 High 2160x3840 ~120 Mbit/s Rec.709, fps della timeline) e controlla il file da solo a fine render (`controllo_automatico`: risoluzione, fps, tag bt709, AAC 48 kHz, -14 LUFS ±0,5, -1 dBTP).
+- **WhatsApp** (fatta a mano 2 volte): nuovo `export_whatsapp` dal master (sotto 16 MB, picco sotto -1 dBTP, 720x1280, misurato).
+- **Altri errori dai registri:** `segna_modifica_color` con "C7541" vs "C7541.MP4" (28 min); `monta_sequenza` con nome senza estensione e nome già usato (12 min, ora `_v2`); bin "Master/Clip" in `analizza_parlato` (2 volte); `avvio_reel` non dà più "cartella media non verificabile" a ogni avvio (9 volte); OCR "Jii," non blocca più (`dubbi`); `pulisci_progetto` tiene trascrizioni e sorgenti e riporta i nomi delle clip tolte (prima [null, null]); percorso `_claude/trascrizioni/_claude/trascrizioni` corretto; `importa_asset` decodifica gli overlay corti e li converte in ProRes se Resolve non li legge bene (render fermo 2 volte); punch-in accetta "zoom" e rileva i visi da solo.
 
 ## Novità 0.2.18 (6 dic 2026, primo reel Mister Holiday)
 

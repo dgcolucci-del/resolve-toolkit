@@ -132,19 +132,7 @@ def analizza_parlato(cartella_media_pool: str, cartella_wav: str = "", trascrivi
     tagliare (sbagliano di 5-20 frame): i tagli vengono dall'audio. Se la trascrizione non è pronta entro
     attesa_s risponde "in_corso": richiamare. cartella_wav (facoltativa) salva un wav unico per altri usi."""
     import numpy as np
-    radice = progetto().GetMediaPool().GetRootFolder()
-
-    def trova(folder, nome):
-        if folder.GetName() == nome:
-            return folder
-        for sub in folder.GetSubFolderList() or []:
-            f = trova(sub, nome)
-            if f:
-                return f
-        return None
-    bin_ = trova(radice, cartella_media_pool)
-    if bin_ is None:
-        raise ErroreToolkit(f"Bin '{cartella_media_pool}' non trovato nel media pool.")
+    bin_ = trova_bin(cartella_media_pool)
     clip = sorted(bin_.GetClipList() or [], key=lambda c: c.GetName())
     testi, in_corso = {}, False
     if trascrivi:
@@ -191,17 +179,97 @@ def analizza_parlato(cartella_media_pool: str, cartella_wav: str = "", trascrivi
     return out
 
 
+def _tutti_i_bin(folder, percorso=""):
+    percorso = f"{percorso}/{folder.GetName()}" if percorso else folder.GetName()
+    yield percorso, folder
+    for sub in folder.GetSubFolderList() or []:
+        yield from _tutti_i_bin(sub, percorso)
+
+
+def trova_bin(percorso: str):
+    """Bin del media pool da 'Clip', 'Master/Clip', 'master/clip' o '' (= radice).
+    0.2.19 (6-7 dic 2026, Prato Feste e REEL 028): analizza_parlato con 'Master/Clip' si fermava con
+    "Bin non trovato" perché cercava una cartella che si chiamasse proprio 'Master/Clip'."""
+    radice = progetto().GetMediaPool().GetRootFolder()
+    pezzi = [x for x in (percorso or "").strip("/").split("/") if x]
+    if not pezzi:
+        return radice
+    tutti = list(_tutti_i_bin(radice))
+    chiave = [x.lower() for x in pezzi]
+    for perc, f in tutti:
+        parti = [x.lower() for x in perc.split("/")]
+        if parti[-len(chiave):] == chiave or parti[1:] == chiave:
+            return f
+    stessi = [f for perc, f in tutti if perc.split("/")[-1].lower() == chiave[-1]]
+    if len(stessi) == 1:
+        return stessi[0]
+    raise ErroreToolkit(f"Bin '{percorso}' non trovato nel media pool. Bin presenti: "
+                        + ", ".join(perc for perc, _ in tutti))
+
+
+def _timeline_libera(nome: str):
+    """(nome da usare, timeline vuota già esistente da riusare o None).
+    0.2.19 (4-7 dic 2026): un primo tentativo fallito lasciava una timeline vuota col nome scelto e il secondo
+    si fermava con "Esiste già una timeline" / "Resolve non ha creato la timeline" (3 reel su 3)."""
+    p = progetto()
+    per_nome = {p.GetTimelineByIndex(i).GetName(): p.GetTimelineByIndex(i) for i in range(1, p.GetTimelineCount() + 1)}
+    if nome not in per_nome:
+        return nome, None
+    t = per_nome[nome]
+    vuota = all(not (t.GetItemListInTrack(tipo, n) or [])
+                for tipo in ("video", "audio") for n in range(1, (t.GetTrackCount(tipo) or 0) + 1))
+    if vuota:
+        return nome, t
+    k = 2
+    while f"{nome}_v{k}" in per_nome:
+        k += 1
+    return f"{nome}_v{k}", None
+
+
+def _crea_timeline(nome: str):
+    nome, esistente = _timeline_libera(nome)
+    p = progetto()
+    t = esistente or p.GetMediaPool().CreateEmptyTimeline(nome)
+    if t is None:
+        raise ErroreToolkit(f"Resolve non ha creato la timeline '{nome}'.")
+    p.SetCurrentTimeline(t)
+    return nome, t
+
+
+def normalizza_ripresa(r: dict, fps_clip: float) -> dict:
+    """Accetta le forme usate davvero: {"nome_clip"|"clip"|"nome", "inizio_s","fine_s"} oppure
+    {"segmenti_s": [[a,b],...]} (uscita di analizza_parlato) oppure {"inizio","fine"} in frame; senza tempi =
+    clip intera. Etichetta da "etichetta"|"battuta"|"nota". (0.2.19: KeyError 'nome_clip' in 3 reel su 3.)"""
+    nome = r.get("nome_clip") or r.get("clip") or r.get("nome")
+    if not nome:
+        raise ErroreToolkit(f"Ripresa senza nome della clip: {r}")
+    etichetta = r.get("etichetta") or r.get("battuta") or r.get("nota") or nome
+    if "inizio_s" in r and "fine_s" in r:
+        seg = [[float(r["inizio_s"]), float(r["fine_s"])]]
+    elif r.get("segmenti_s"):
+        segs = [[float(a), float(b)] for a, b in r["segmenti_s"]]
+        seg = [[segs[0][0], segs[-1][1]]]  # la ripresa intera, dal primo all'ultimo tratto parlato
+    elif "inizio" in r and "fine" in r:
+        seg = [[int(r["inizio"]) / fps_clip, int(r["fine"]) / fps_clip]]
+    elif r.get("segmenti_frame"):
+        segs = r["segmenti_frame"]
+        seg = [[segs[0][0] / fps_clip, segs[-1][1] / fps_clip]]
+    else:
+        seg = None
+    return {"nome_clip": nome, "etichetta": f"{etichetta} - {nome}" if etichetta != nome else nome,
+            "cartella": r.get("cartella"), "segmento_s": seg[0] if seg else None}
+
+
 def monta_sequenza(sequenza: list[dict], nome_nuova_timeline: str, cartella: str = "") -> dict:
     """Timeline NUOVA con più clip in fila: sequenza = [{"nome_clip", "segmenti_frame": [[da, a], ...]}].
-    Inserimenti verificati uno per uno (video+audio)."""
-    p = progetto()
-    nomi = {p.GetTimelineByIndex(i).GetName() for i in range(1, p.GetTimelineCount() + 1)}
-    if nome_nuova_timeline in nomi:
-        raise ErroreToolkit(f"Esiste già una timeline '{nome_nuova_timeline}'.")
-    t = p.GetMediaPool().CreateEmptyTimeline(nome_nuova_timeline)
-    if t is None:
-        raise ErroreToolkit("Resolve non ha creato la timeline.")
-    p.SetCurrentTimeline(t)
+    Inserimenti verificati uno per uno (video+audio). Nome della clip anche senza estensione ("C8099").
+    0.2.19: se il nome esiste già (timeline piena) si usa <nome>_v2; una timeline vuota con quel nome si riusa."""
+    for voce in sequenza:  # controllo PRIMA di creare la timeline: niente timeline vuote lasciate in giro
+        if not (voce.get("nome_clip") or voce.get("clip")):
+            raise ErroreToolkit(f"Voce senza nome della clip: {voce}")
+        voce["nome_clip"] = voce.get("nome_clip") or voce.get("clip")
+        _clip_media_pool(voce["nome_clip"], voce.get("cartella") or cartella or None)
+    nome_nuova_timeline, t = _crea_timeline(nome_nuova_timeline)
     posizione, inseriti = 0, []
     for voce in sequenza:
         for da, fino in voce["segmenti_frame"]:
@@ -219,18 +287,11 @@ def monta_sequenza(sequenza: list[dict], nome_nuova_timeline: str, cartella: str
 def monta_parlato(nome_clip: str, segmenti_s: list[list[float]], nome_nuova_timeline: str,
                   traccia: int = 1, cartella: str = "") -> dict:
     """Crea una timeline NUOVA con i soli tratti parlati, sui file originali, verificando ogni inserimento."""
-    p = progetto()
-    nomi = {p.GetTimelineByIndex(i).GetName() for i in range(1, p.GetTimelineCount() + 1)}
-    if nome_nuova_timeline in nomi:
-        raise ErroreToolkit(f"Esiste già una timeline '{nome_nuova_timeline}'.")
     mpi = _clip_media_pool(nome_clip, cartella or None)
     fps = float(mpi.GetClipProperty("FPS") or 0)
     if not fps:
         raise ErroreToolkit("FPS della clip non leggibile.")
-    t = p.GetMediaPool().CreateEmptyTimeline(nome_nuova_timeline)
-    if t is None:
-        raise ErroreToolkit("Resolve non ha creato la timeline.")
-    p.SetCurrentTimeline(t)
+    nome_nuova_timeline, t = _crea_timeline(nome_nuova_timeline)
     fps_tl = float(t.GetSetting("timelineFrameRate"))
     if abs(fps_tl - fps) > 0.01:
         raise ErroreToolkit(f"La timeline nuova è a {fps_tl} fps e la clip a {fps}: impostare gli fps del progetto come il girato.")
@@ -248,23 +309,36 @@ def monta_parlato(nome_clip: str, segmenti_s: list[list[float]], nome_nuova_time
 
 
 def timeline_alternative(riprese: list[dict], nome_timeline: str, pausa_s: float = 1.0) -> dict:
-    """riprese: [{"nome_clip","inizio_s","fine_s","etichetta"}]: in fila con un secondo di vuoto e un marker.
-    Diego guarda e sceglie: io non scelgo (15 nov 2026)."""
-    p = progetto()
-    t = p.GetMediaPool().CreateEmptyTimeline(nome_timeline)
-    if t is None:
-        raise ErroreToolkit("Resolve non ha creato la timeline.")
-    p.SetCurrentTimeline(t)
+    """Riprese in fila con un secondo di vuoto e un marker per ognuna: Diego guarda e sceglie (15 nov 2026).
+    riprese: anche direttamente le voci di analizza_parlato ({"clip","segmenti_s","testo"}) con "battuta";
+    senza tempi = clip intera. Tutto si controlla PRIMA di creare la timeline."""
+    pronte = []
+    for r in riprese:  # 0.2.19: controlli prima, così un errore non lascia una timeline vuota
+        nome = r.get("nome_clip") or r.get("clip") or r.get("nome")
+        mpi = _clip_media_pool(nome, r.get("cartella")) if nome else None
+        try:
+            f_clip = float(mpi.GetClipProperty("FPS") or 0) if mpi else 0.0
+        except (TypeError, ValueError):
+            f_clip = 0.0
+        n = normalizza_ripresa(r, f_clip or 25.0)
+        from .operazioni import durata_clip_frame
+        totale = durata_clip_frame(mpi)
+        pronte.append((n, mpi, f_clip, totale))
+    nome_timeline, t = _crea_timeline(nome_timeline)
     fps = float(t.GetSetting("timelineFrameRate"))
     posizione, fatte = 0, []
-    for r in riprese:
-        mpi = _clip_media_pool(r["nome_clip"], r.get("cartella"))
-        f_clip = float(mpi.GetClipProperty("FPS") or fps)
-        da, fino = round(r["inizio_s"] * f_clip), round(r["fine_s"] * f_clip)
+    for n, mpi, f_clip, totale in pronte:
+        f_clip = f_clip or fps
+        if n["segmento_s"]:
+            da, fino = round(n["segmento_s"][0] * f_clip), round(n["segmento_s"][1] * f_clip)
+        else:
+            da, fino = 0, totale
+        if fino <= da:
+            raise ErroreToolkit(f"Ripresa {n['etichetta']}: durata non leggibile o tempi vuoti.")
         imp = fotografia(nome_timeline)["impronta"]
-        out = inserisci_clip(imp, r["nome_clip"], da, fino, 1, posizione, "entrambi", r.get("cartella"), nome_timeline)
-        t.AddMarker(posizione, "Yellow", r.get("etichetta", f"Ripresa {len(fatte) + 1}"), r["nome_clip"], 1)
-        fatte.append({"etichetta": r.get("etichetta"), "posizione": posizione})
+        out = inserisci_clip(imp, n["nome_clip"], da, fino, 1, posizione, "entrambi", n["cartella"], nome_timeline)
+        t.AddMarker(posizione, "Yellow", n["etichetta"], n["nome_clip"], 1)
+        fatte.append({"etichetta": n["etichetta"], "posizione": posizione, "sorgente": [da, fino]})
         posizione += out["durata"] + round(pausa_s * fps)
     return {"esito": "ok", "timeline": nome_timeline, "riprese": fatte, "nota": "Far scegliere a Diego."}
 
@@ -700,6 +774,18 @@ def _avanza_coda(lingua: str = "it", modello: str = "") -> list[dict]:
     return coda
 
 
+def _assicura_avanzamento() -> None:
+    """0.2.19: la coda avanza da sola (coda_lavoro), non più solo quando si richiama trascrivi."""
+    if os.environ.get("RESOLVE_TOOLKIT_SENZA_CODA_LAVORO"):
+        return
+    try:
+        from . import coda_lavoro
+        if any(not x.get("pid") for x in _leggi_coda()):
+            coda_lavoro.assicura()
+    except Exception:  # noqa: BLE001 - se non parte, la coda avanza comunque a ogni richiamo
+        pass
+
+
 def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
     """whisper.cpp sul Mac, IN BACKGROUND e IN CODA (una trascrizione alla volta).
     Prima chiamata: mette in coda e risponde "in_corso" o "in_coda" con la posizione. Richiamala con lo stesso
@@ -744,6 +830,7 @@ def trascrivi(file_audio: str, lingua: str = "it", modello: str = "") -> dict:
         coda.append({"file": os.path.abspath(file_audio), "base": base, "lingua": lingua, "messa_in_coda": time.time()})
         _scrivi_coda(coda)
     coda = _avanza_coda(lingua, modello)
+    _assicura_avanzamento()
     v = next((x for x in coda if x["base"] == base), None)
     if v is None and os.path.exists(base + ".json"):
         return _leggi_trascrizione(base, file_audio)

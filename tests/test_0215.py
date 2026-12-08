@@ -35,18 +35,22 @@ def ambiente(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- master
 
-def test_master_rifiutato_senza_controllo_del_deliver(ambiente):
+def test_master_parte_senza_controllo_a_vista_del_deliver(ambiente):
+    """0.2.19 (7-8 dic 2026): il blocco sul Deliver ha fatto uscire due master fuori dal Toolkit."""
     r, t, reel = ambiente
-    with pytest.raises(ErroreToolkit, match="Force sizing"):
-        operazioni.render_sicuro("", "PA005_4K", "esportiamo alla massima qualità", formato="mp4", codec="H264",
-                                 fps_confermati=30)
-    assert r.p.render_impostazioni == {}  # nessun render impostato
+    out = operazioni.render_sicuro("", "PA005_4K", "esportiamo alla massima qualità", formato="mp4", codec="H264",
+                                   fps_confermati=30)
+    assert out["file"] == str(reel / "PA005_4K.mp4")
+    assert "controllo_automatico" in out  # il file si controlla da solo
 
 
-def test_master_rifiutato_senza_fps_confermati(ambiente):
+def test_master_fps_della_timeline_se_non_indicati(ambiente):
     r, t, reel = ambiente
-    with pytest.raises(ErroreToolkit, match="fps"):
-        operazioni.render_sicuro("", "PA005_4K", "esporta", formato="mp4", codec="H264", deliver_verificato=True)
+    out = operazioni.render_sicuro("", "PA005_4K", "esporta")
+    s = r.p.render_impostazioni
+    assert (s["FormatWidth"], s["FormatHeight"]) == (2160, 3840)  # standard master di Diego
+    assert s["VideoQuality"] == 120000 and s["EncodingProfile"] == "High"
+    assert out["file"].endswith("PA005_4K.mp4")
 
 
 def test_master_rifiutato_se_fps_diversi_dalla_timeline(ambiente):

@@ -7,6 +7,7 @@ import time
 
 from . import audio, calibrazione
 from .connessione import ErroreToolkit, progetto, resolve, trova_timeline
+from .regole import regole
 from .stato import confronta, fotografia, verifica_lucchetto
 
 ATTESA_PAGINA_S = 2.0
@@ -27,8 +28,18 @@ def _clip_media_pool(nome: str, cartella: str | None = None):
             visita(sub, f"{percorso}/{sub.GetName()}")
 
     visita(radice, radice.GetName())
+    if not trovate and "." not in os.path.basename(nome):
+        # 0.2.19 (6 dic 2026, Prato Feste): monta_sequenza con "C8099" bloccato perché la clip si chiama
+        # "C8099.MP4". Senza estensione si accetta il nome con estensione, solo se il risultato è unico.
+        def visita_stem(folder, percorso):
+            for c in folder.GetClipList() or []:
+                if os.path.splitext(c.GetName() or "")[0].lower() == nome.lower():
+                    trovate.append((percorso, c))
+            for sub in folder.GetSubFolderList() or []:
+                visita_stem(sub, f"{percorso}/{sub.GetName()}")
+        visita_stem(radice, radice.GetName())
     if cartella:
-        trovate = [t for t in trovate if t[0].endswith(cartella)]
+        trovate = [t for t in trovate if _cartella_corrisponde(t[0], cartella)]
     if not trovate:
         raise ErroreToolkit(f"Clip '{nome}' non trovata nel media pool" + (f" in '{cartella}'" if cartella else "") + ".")
     if len(trovate) > 1:
@@ -37,6 +48,57 @@ def _clip_media_pool(nome: str, cartella: str | None = None):
             + ", ".join(p for p, _ in trovate) + ". Indica la cartella (o chiedi a Diego)."
         )
     return trovate[0][1]
+
+
+def _cartella_corrisponde(percorso: str, cartella: str) -> bool:
+    """'Clip', 'Master/Clip' e 'master/clip' indicano lo stesso bin (6-7 dic 2026: 'Master/Clip' non trovato)."""
+    a = [x.lower() for x in percorso.strip("/").split("/") if x]
+    b = [x.lower() for x in cartella.strip("/").split("/") if x]
+    if not b:
+        return True
+    if b and a and b[0] == a[0] and len(b) > 1:
+        b = b[1:]
+        a = a[1:]
+    return a[-len(b):] == b if len(a) >= len(b) else False
+
+
+def durata_clip_frame(mpi, fps_timeline: float = 0.0) -> int:
+    """Durata della clip del media pool in frame (della clip; per l'audio, della timeline).
+    0.2.19 (6-7 dic 2026, Prato Feste, Disneyland, REEL 028): per i WAV Resolve lascia vuota la proprietà
+    "Frames" e sostituisci_clip si fermava con "Non leggo la durata": musica e SFX venivano cancellati e
+    reinseriti a mano (ogni cancellazione = una timeline archiviata in più). Ora: Frames -> Duration
+    (timecode) -> durata del file letta con ffprobe."""
+    try:
+        n = int(str(mpi.GetClipProperty("Frames") or "0").strip() or 0)
+    except (ValueError, TypeError):
+        n = 0
+    if n:
+        return n
+    try:
+        fps = float(str(mpi.GetClipProperty("FPS") or "0").strip() or 0)
+    except (ValueError, TypeError):
+        fps = 0.0
+    if fps > 200:  # nei WAV "FPS" può riportare altro (es. la frequenza): si usa quello della timeline
+        fps = 0.0
+    if fps_timeline:  # audio: la durata in timeline si conta nei frame della timeline
+        fps = float(fps_timeline)
+    fps = fps or 25.0
+    durata = str(mpi.GetClipProperty("Duration") or "").strip()
+    m = re.match(r"^(\d+):(\d+):(\d+)[:;.](\d+)$", durata)
+    if m:
+        hh, mm, ss, ff = (int(x) for x in m.groups())
+        n = round(((hh * 60 + mm) * 60 + ss) * fps) + ff
+        if n:
+            return n
+    f = str(mpi.GetClipProperty("File Path") or "")
+    if f and os.path.exists(f):
+        try:
+            sec = audio.durata_s(f)
+        except Exception:  # noqa: BLE001
+            sec = 0.0
+        if sec:
+            return int(round(sec * fps))
+    return 0
 
 
 ESTENSIONI_IMMAGINE = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".exr", ".dpx", ".psd", ".webp")
@@ -348,11 +410,12 @@ def sostituisci_clip(impronta: str, id_clip: str, nome_clip_nuova: str, cartella
     posizione = inizio - t.GetStartFrame()
     mpi = _clip_media_pool(nome_clip_nuova, cartella)
     try:
-        lunghezza = int(str(mpi.GetClipProperty("Frames") or "0").strip() or 0)
+        fps_tl = float(t.GetSetting("timelineFrameRate") or 0)
     except (ValueError, TypeError):
-        lunghezza = 0
+        fps_tl = 0.0
+    lunghezza = durata_clip_frame(mpi, fps_tl if tipo == "audio" else 0)
     if not lunghezza:
-        raise ErroreToolkit(f"Non leggo la durata di '{nome_clip_nuova}'.")
+        raise ErroreToolkit(f"Non leggo la durata di '{nome_clip_nuova}' (né Frames, né Duration, né dal file).")
     if successiva is not None:
         lunghezza = min(lunghezza, successiva - inizio)
     # 23 nov 2026 (REEL 017): la clip nuova arrivava SENZA il nodo CST della vecchia (sottotitoli diventati
@@ -578,29 +641,44 @@ def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: st
     Se il render dura più di ~55 s risponde "in_corso": poi stato_render(job_id)."""
     if not conferma_diego or not conferma_diego.strip():
         raise ErroreToolkit("Export solo su richiesta esplicita di Diego: riporta le sue parole in conferma_diego.")
-    # 0.2.15 (5 dic 2026, REEL 005 Piero Angela): master partito senza guardare Force sizing (girato 1080 portato
-    # a 4K), con GammaTag "Gamma 2.4" (file con transfer "unknown") e fps scelti senza chiedere a Diego.
+    # 0.2.19 (7-8 dic 2026, REEL 028 e TruccaBimbi): render_sicuro pretendeva il controllo a vista del Deliver
+    # (deliver_verificato) e senza controllo dello schermo l'export restava bloccato: i due master sono usciti
+    # fuori dal Toolkit. Ora le impostazioni si scrivono via API e il FILE si controlla da solo a fine render
+    # (controllo_consegna con lo standard di Diego). Le spunte che l'API non legge restano in un avviso.
+    avvisi = []
     if not solo_audio:
-        if not deliver_verificato:
-            raise ErroreToolkit(
-                "Prima del master GUARDA la pagina Deliver (app_screenshot + zoom): Export Video spuntato, "
-                "Advanced Settings > Force sizing to highest quality e Force debayer to highest quality spuntati, "
-                "Audio > Normalize Audio spento. Solo dopo richiama con deliver_verificato=True.")
         fps_tl = None
         try:
             fps_tl = float(trova_timeline(nome_timeline).GetSetting("timelineFrameRate"))
         except Exception:  # noqa: BLE001
             pass
         if not fps_confermati:
-            raise ErroreToolkit(f"Chiedi a Diego gli fps del master (timeline a {fps_tl} fps; il suo standard è 25) "
-                                "e passali in fps_confermati.")
+            fps_confermati = fps_tl or 0  # preferenza di Diego: fps del master = fps della timeline
         if fps_tl and abs(float(fps_confermati) - fps_tl) > 0.01:
             raise ErroreToolkit(f"Diego vuole {fps_confermati} fps ma la timeline è a {fps_tl}: il render via API "
                                 "esce agli fps della timeline. Diglielo prima di esportare.")
+        std = regole().get("master", {})
+        if not preset and not (formato or codec):
+            formato, codec = std.get("formato", "mp4"), std.get("codec", "H264")
+            profilo = profilo or std.get("profilo", "")
+            if not (larghezza and altezza):
+                larghezza, altezza = std.get("larghezza", 2160), std.get("altezza", 3840)
+            audio_kbps = audio_kbps or std.get("audio_kbps", 0)
+            if bitrate == 100000:
+                bitrate = std.get("bitrate_kbps", 120000)
         if (formato or "mp4").lower() in ("mp4", "mov"):
             tag_colore = tag_colore or "Rec.709"
             tag_gamma = tag_gamma or "Rec.709"
-    avvisi = []
+        try:
+            t_ = trova_timeline(nome_timeline)
+            w_tl = int(float(t_.GetSetting("timelineResolutionWidth") or 0))
+            h_tl = int(float(t_.GetSetting("timelineResolutionHeight") or 0))
+        except Exception:  # noqa: BLE001
+            w_tl = h_tl = 0
+        if larghezza and w_tl and (w_tl, h_tl) != (int(larghezza), int(altezza)):
+            avvisi.append(f"Timeline {w_tl}x{h_tl}, master {larghezza}x{altezza}: 'Force sizing to highest quality' "
+                          "l'API non la legge né la scrive. Se Diego vuole la massima qualità di scalatura, va "
+                          "spuntata nel Deliver (una volta: Resolve la ricorda nel progetto).")
     radice = cartella_reel(nome_timeline)
     if not cartella:
         if not radice:
@@ -608,12 +686,13 @@ def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: st
         cartella = radice
     elif radice and not os.path.abspath(cartella).startswith(os.path.dirname(radice)):
         avvisi.append(f"La cartella {cartella} è fuori dal progetto: il master di regola va in {radice}.")
-    if not preset and not (formato or codec):
-        preset = "H.264 Master"
     r = _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio, nome_timeline,
                 formato=formato, codec=codec, larghezza=larghezza, altezza=altezza,
                 profilo=profilo, tag_colore=tag_colore, tag_gamma=tag_gamma,
-                multipass=multipass, audio_kbps=audio_kbps)
+                multipass=multipass, audio_kbps=audio_kbps,
+                controllo={"larghezza": larghezza or 0, "altezza": altezza or 0,
+                           "fps": float(fps_confermati or 0), "codec_video": codec or "",
+                           "audio_kbps": audio_kbps or 0} if not solo_audio else None)
     manuali = ["Force sizing to highest quality", "Force debayer to highest quality",
                "Key Frames ogni N frame (se richiesto)", "Audio Normalization SPENTA",
                "Entropy Mode (CABAC per H.264 High, se richiesto)"]
@@ -621,8 +700,9 @@ def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: st
         manuali.append("Multi-pass encode (l'API l'ha rifiutato)")
     if audio_kbps:
         manuali.append(f"Bitrate audio {audio_kbps} kb/s (l'API non lo scrive: si verifica sul file)")
-    r["da_spuntare_a_mano_nel_deliver"] = manuali
-    r["nota_api"] = "Queste spunte l'API di Resolve non le scrive né le legge: controllarle nella pagina Deliver."
+    r["da_spuntare_a_mano_nel_deliver"] = manuali  # avviso, NON blocca (0.2.19)
+    r["nota_api"] = ("Il render NON è bloccato da queste voci: l'API non le scrive né le legge. Il file viene "
+                     "controllato a fine render (controllo_automatico in stato_render).")
     if avvisi:
         r["avvisi"] = avvisi
     return r
@@ -642,6 +722,11 @@ def radice_reel_da_file(percorso: str) -> str:
     """Cartella del reel che contiene il file: la prima cartella antenata che si chiama "REEL ..." (max 4 livelli);
     altrimenti la cartella del file, risalendo di uno se è una cartella di lavoro (video, SHOT, GRAFICHE, ...)."""
     cartella = os.path.dirname(os.path.abspath(percorso))
+    # 0.2.19 (7 dic 2026, Disneyland): l'audio del montato in _claude/trascrizioni/ ha prodotto
+    # _claude/trascrizioni/_claude/trascrizioni/. Un file dentro _claude appartiene al reel che contiene _claude.
+    parti = cartella.split(os.sep)
+    if "_claude" in parti:
+        return os.sep.join(parti[:parti.index("_claude")]) or os.sep
     c = cartella
     for _ in range(4):
         if _RE_REEL.match(os.path.basename(c)):
@@ -675,30 +760,77 @@ def cartella_reel(nome_timeline: str | None = None) -> str:
     return os.path.dirname(c) if c else ""
 
 
+QUALITA_PROVA = {
+    # 0.2.19 (4-7 dic 2026): 143 prove in 4 giorni, 60 dell'intero montato a 1080x1920 e 40 Mbit/s: 9,85 GB e
+    # 96 min di solo render. Per guardare tagli, grafiche e audio basta la prova leggera (circa 10 volte più
+    # piccola); la piena serve solo per giudicare color e nitidezza.
+    "leggera": {"larghezza": 540, "altezza": 960, "bitrate": 4000},
+    "piena": {"larghezza": 1080, "altezza": 1920, "bitrate": 20000},
+}
+
+
 def render_di_prova(mark_in: int, mark_out: int, solo_audio: bool = False, nome_timeline: str | None = None,
-                    cartella: str = "") -> dict:
-    """Render di CONTROLLO (non una consegna), 1080p.
-    22 nov 2026: nella cartella temporanea del toolkit (Libreria) il file non si poteva aprire per controllarlo
-    e il render andava rifatto. Ora va in <progetto>/_claude (o nella cartella indicata)."""
+                    cartella: str = "", qualita: str = "leggera", provino: bool = True,
+                    fotogrammi_provino: int = 12) -> dict:
+    """Render di CONTROLLO (non una consegna) in <reel>/_claude/prove.
+    qualita: "leggera" (540x960, 4 Mbit/s: tagli, grafiche, audio) o "piena" (1080x1920: color, nitidezza).
+    provino=True: a fine render un foglio unico con fotogrammi_provino fotogrammi (provino.jpg) + i loro numeri.
+    0.2.19: niente più preset "H.264 Master" (sul Mac di Diego non c'è: 4 prove bloccate il 5-6 dic)."""
     if mark_out <= mark_in:
         raise ErroreToolkit("mark_out deve essere dopo mark_in.")
-    cartella = cartella or cartella_claude_progetto(nome_timeline) or CARTELLA_PROVE
+    if qualita not in QUALITA_PROVA:
+        raise ErroreToolkit(f"qualita '{qualita}' sconosciuta: {sorted(QUALITA_PROVA)}.")
+    base = cartella or cartella_claude_progetto(nome_timeline) or CARTELLA_PROVE
+    cartella = base if cartella else os.path.join(base, "prove")
     os.makedirs(cartella, exist_ok=True)
     nome = f"prova_{time.strftime('%Y%m%d-%H%M%S')}"
     if solo_audio:
         # 23 nov 2026: spegnere "Export Video" lo lascia spento nel Deliver e il render video successivo esce senza
-        # immagine (l'API non riesce a rimetterlo). Ora anche il "solo audio" è un render video leggero (540x960)
+        # immagine (l'API non riesce a rimetterlo). Anche il "solo audio" è un render video leggero (540x960)
         # con audio PCM: la spunta non viene mai toccata e l'audio si misura uguale.
-        r = _render(cartella, nome, "H.264 Master", 3000, mark_in, mark_out, False, nome_timeline,
+        r = _render(cartella, nome, "", 3000, mark_in, mark_out, False, nome_timeline,
                     formato="mov", codec="H264", larghezza=540, altezza=960, audio_pcm=True)
         r["nota"] = "solo audio: video leggero 540x960 + audio PCM, da misurare con misura_loudness"
     else:
-        r = _render(cartella, nome, "H.264 Master", 40000, mark_in, mark_out, False, nome_timeline,
-                    larghezza=1080, altezza=1920)
+        q = QUALITA_PROVA[qualita]
+        r = _render(cartella, nome, "", q["bitrate"], mark_in, mark_out, False, nome_timeline,
+                    formato="mp4", codec="H264", larghezza=q["larghezza"], altezza=q["altezza"],
+                    provino=fotogrammi_provino if provino else 0)
+        r["qualita"] = qualita
     if r.get("file"):
         from .lavoro import registra_file
         registra_file(r["file"], "render di prova")
     return r
+
+
+def fai_provino(file: str, n: int = 12) -> dict:
+    """Foglio unico con n fotogrammi del render (4 per riga, tempo scritto sotto) + i numeri di ognuno.
+    0.2.19: i fotogrammi delle prove venivano estratti a mano con ffmpeg a ogni giro."""
+    import subprocess
+    sec = audio.durata_s(file)
+    if not sec:
+        raise ErroreToolkit(f"Durata di {file} non leggibile.")
+    n = max(1, min(int(n), 40))
+    tempi = [round(sec * (k + 0.5) / n, 3) for k in range(n)]
+    uscita = os.path.splitext(file)[0] + "_provino.jpg"
+    righe = (n + 3) // 4
+    filtro = (f"fps={n}/{sec:.3f},scale=270:-2,drawtext=text='%{{pts\\:hms}}':x=6:y=h-24:fontsize=18:"
+              f"fontcolor=white:box=1:boxcolor=black@0.6,tile=4x{righe}:padding=6:color=black")
+    r = subprocess.run([audio._ffmpeg(), "-y", "-v", "error", "-i", file, "-vf", filtro, "-frames:v", "1",
+                        "-q:v", "3", uscita], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0 or not os.path.exists(uscita):
+        filtro = f"fps={n}/{sec:.3f},scale=270:-2,tile=4x{righe}:padding=6:color=black"
+        subprocess.run([audio._ffmpeg(), "-y", "-v", "error", "-i", file, "-vf", filtro, "-frames:v", "1",
+                        "-q:v", "3", uscita], check=True, timeout=120)
+    from .lavoro import registra_file
+    registra_file(uscita, "provino del render di prova")
+    try:
+        v = audio.verifica_render_prova(file, tempi_s=tempi)
+        numeri = {"problemi": v.get("problemi", []), "numeri_frame": v.get("numeri_frame", [])}
+    except Exception as e:  # noqa: BLE001
+        numeri = {"errore_misure": str(e)}
+    return {"provino": uscita, "tempi_s": tempi, **numeri,
+            "da_fare": "guardare il provino (Read) prima di dire che il montaggio è a posto"}
 
 
 def _avvia(p):
@@ -708,7 +840,7 @@ def _avvia(p):
 
 def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio, nome_timeline,
             formato="", codec="", larghezza=0, altezza=0, profilo="", tag_colore="", tag_gamma="",
-            audio_pcm=False, multipass=False, audio_kbps=0):
+            audio_pcm=False, multipass=False, audio_kbps=0, provino=0, controllo=None):
     p = progetto()
     t = trova_timeline(nome_timeline)
     # 0.2.16 (6 dic 2026, Palazzo41 REEL 004): dopo il render Resolve restava sulla pagina Deliver e i click
@@ -775,6 +907,7 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
                    "avviato": t_avvio,
                    "pagina_prima": pagina_prima,
                    "estrai_audio_in": cartella if solo_audio else None,
+                   "provino": int(provino or 0), "controllo": controllo,
                    "atteso": {"larghezza": larghezza or None, "altezza": altezza or None,
                               "profilo": profilo or None, "audio_kbps": audio_kbps or None,
                               "transfer": "bt709" if (tag_gamma or "").replace(" ", "").lower() in
@@ -922,6 +1055,28 @@ def stato_render(job_id: str, tentativi: int | None = None) -> dict:
     if diffs:
         out["esito"] = "da_guardare"
         out["diverso_dal_richiesto"] = diffs
+    if info.get("provino"):
+        try:
+            out["provino"] = fai_provino(file, info["provino"])
+            out["prossimo_passo"] = "guardare il provino (Read sul jpg) e i numeri dei fotogrammi"
+        except Exception as e:  # noqa: BLE001
+            out["provino_non_riuscito"] = str(e)
+    if info.get("controllo"):
+        # 0.2.19: il master si controlla da solo (prima serviva il controllo a vista del Deliver)
+        c, a = info["controllo"], regole()["audio"]
+        try:
+            cc = audio.controllo_consegna(file, c.get("larghezza") or 1080, c.get("altezza") or 1920,
+                                          a["lufs_obiettivo"], 0.5, a["true_peak_max"], c.get("codec_video", ""),
+                                          0, 0, 0, "aac", c.get("audio_kbps") or 0, 48000, c.get("fps") or 0,
+                                          "bt709")
+            out["controllo_automatico"] = {"tutto_ok": cc["tutto_ok"], "falliti": cc["falliti"],
+                                           "loudness": cc["loudness"], "formato": cc["formato"]}
+            if not cc["tutto_ok"]:
+                out["esito"] = "da_correggere"
+            out["prossimo_passo"] = ("riferire a Diego i numeri di controllo_automatico (LUFS, true peak, "
+                                     "risoluzione, fps, tag colore); se falliti, correggere prima di dire finito")
+        except Exception as e:  # noqa: BLE001
+            out["controllo_automatico"] = {"errore": str(e), "da_fare": "controllo_consegna a mano sul file"}
     if tentativi:
         out["tentativi"] = tentativi
     out["coda_svuotata"] = _togli_dalla_coda(p, job_id)

@@ -127,7 +127,7 @@ def stato_overlay(job_id: str, importa: bool = False, cartella_media_pool: str =
     problemi = []
     if "a" not in (f.get("pix_fmt") or "").replace("yuv", ""):
         problemi.append(f"niente alfa (pix_fmt {f.get('pix_fmt')})")
-    if f.get("frame_video") is not None and f["frame_video"] != info["frame"]:
+    if info.get("frame") and f.get("frame_video") is not None and f["frame_video"] != info["frame"]:
         problemi.append(f"frame {f['frame_video']} invece di {info['frame']}")
     if f.get("fps") and abs(f["fps"] - float(info["fps"])) > 0.01:
         problemi.append(f"fps {f['fps']} invece di {info['fps']}")
@@ -140,4 +140,13 @@ def stato_overlay(job_id: str, importa: bool = False, cartella_media_pool: str =
     if importa:
         from .lavoro import importa_asset
         out["import"] = importa_asset([info["uscita"]], cartella_media_pool)
+        sost = info.get("sostituisci")
+        if sost and sost.get("id_clip") and out["import"].get("importate"):
+            # 0.2.19: rigenera_overlay -> importa -> sostituisci in un passo (stessa traccia, posizione e grade)
+            from .operazioni import sostituisci_clip
+            from .stato import fotografia
+            nt = sost.get("nome_timeline")
+            out["sostituzione"] = sostituisci_clip(fotografia(nt)["impronta"], sost["id_clip"],
+                                                   out["import"]["importate"][0], nome_timeline=nt)
+            out["prossimo_passo"] = "render_di_prova (leggera) sul tratto e guardare il provino"
     return out

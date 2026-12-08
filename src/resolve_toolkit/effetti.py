@@ -205,6 +205,29 @@ def scala_massima(visi: list[dict], centro_px: tuple[float, float], H: int, W: i
 
 # ---------------------------------------------------------------- effetti
 
+def visi_della_clip(t, item, da: int = 0, a: int | None = None, campioni: int = 4) -> list[dict]:
+    """Visi rilevati su alcuni fotogrammi della clip (frame relativi da/a), in pixel del formato reel."""
+    from PIL import Image
+
+    from . import immagini, visione
+    from .grafiche import _scala_box, box_affidabili
+    f = regole()["formato"]
+    W, H = f["larghezza"], f["altezza"]
+    a = item.GetDuration() - 1 if a is None else a
+    cartella = os.path.join(immagini.CARTELLA_TEMP, "visi", t.GetName().replace("/", "_"))
+    os.makedirs(cartella, exist_ok=True)
+    progetto().SetCurrentTimeline(t)
+    out = []
+    for k in range(campioni):
+        fr = item.GetStart() + da + (a - da) * k // max(1, campioni - 1)
+        p = immagini.esporta_frame(t, fr, os.path.join(cartella, f"{item.GetUniqueId()}_{fr}.png"))
+        registra_file(p, "frame per visi del punch-in")
+        w_img, h_img = Image.open(p).size
+        bx = box_affidabili(_scala_box(visione.rileva(p)["box"], w_img, h_img, W, H))
+        out += [{**b, "frame": fr} for b in bx if b.get("tipo") == "viso"]
+    return out
+
+
 def _controlla_nome(nome: str):
     if vietato("effetti", nome):
         raise ErroreToolkit(f"'{nome}' è vietato da Diego (12 nov 2026: l'effetto onda/Drop Warp non gli piace).")
@@ -227,14 +250,22 @@ def applica_effetto(impronta: str, indice_clip: int, effetto: str, parametri: di
         raise ErroreToolkit(f"Intervallo {da}-{a} fuori dalla clip (durata {item.GetDuration()}).")
 
     if effetto == "punch_in":
-        scala = float(parametri["scala"])
+        # 0.2.19 (6 dic 2026, REEL 021): "zoom" al posto di "scala" -> KeyError; e senza visi si fermava
+        # (5 blocchi). Ora "zoom" vale come "scala" e i visi, se mancano, si rilevano da soli sulla clip.
+        if "scala" not in parametri and "zoom" not in parametri:
+            raise ErroreToolkit("punch_in: manca 'scala' (es. 1.12).")
+        scala = float(parametri.get("scala", parametri.get("zoom")))
         centro = parametri.get("centro_px", [W / 2, H / 2])
+        visi_auto = False
         if visi is None:
-            raise ErroreToolkit("Per il punch-in servono i visi della clip (da mappa_zone): il margine sopra la testa si calcola PRIMA.")
+            visi = visi_della_clip(t, item, da, a)
+            visi_auto = True
         massimo = scala_massima([v for v in visi if v.get("tipo", "viso") == "viso"], tuple(centro), H, W,
                                 regole()["punch_in"]["margine_testa_px"])
         if scala > massimo:
-            raise ErroreToolkit(f"Zoom {scala} taglia la testa: massimo {massimo} con questo centro.")
+            raise ErroreToolkit(f"Zoom {scala} taglia la testa: massimo {massimo} con questo centro"
+                                + (" (visi rilevati in automatico sulla clip)" if visi_auto else "")
+                                + ". Usa uno zoom più basso o un centro_px più in alto.")
         tool = inserisci_prima_di_mediaout(comp, comp.AddTool("Transform"))
         # 21 nov 2026 (SIMEL 005): Center uguale al pivot SPOSTAVA tutta l'immagine. Il Center resta al
         # centro del quadro; lo zoom si fa attorno al Pivot.
@@ -242,7 +273,8 @@ def applica_effetto(impronta: str, indice_clip: int, effetto: str, parametri: di
         tool.SetInput("Center", {1: 0.5, 2: 0.5})
         _motion_blur(tool)
         chiave(tool, "Size", [(da, 1.0), (a, scala)], base)
-        dettaglio = {"scala": scala, "scala_massima": massimo}
+        dettaglio = {"scala": scala, "scala_massima": massimo, "visi_rilevati_auto": visi_auto,
+                     "visi_usati": len(visi)}
     elif effetto == "shake":
         amp = float(parametri.get("ampiezza_px", 12))
         xk, yk = [], []
