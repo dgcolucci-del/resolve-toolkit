@@ -496,7 +496,8 @@ def test_render_sicuro_va_nella_cartella_del_reel(ambiente, tmp_path):
     s = r.p.render_impostazioni
     assert out["file"] == str(reel / "MASTER_4K.mp4")
     assert s["EncodingProfile"] == "Main10" and s["ColorSpaceTag"] == "Rec.709" and s["GammaTag"] == "Gamma 2.2"
-    assert "Force sizing to highest quality" in out["da_spuntare_a_mano_nel_deliver"]
+    # 0.2.19: Force sizing/debayer non sono più "a mano": scritte via preset e rilette
+    assert out["deliver_verificato_via_preset"]["force_sizing"] is True
     out2 = operazioni.render_sicuro("/Users/mac/Desktop/X", "M", "Diego: esporta", formato="mp4", codec="H264", deliver_verificato=True, fps_confermati=25)
     assert "fuori dal progetto" in out2["avvisi"][0]
 

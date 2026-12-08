@@ -675,10 +675,7 @@ def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: st
             h_tl = int(float(t_.GetSetting("timelineResolutionHeight") or 0))
         except Exception:  # noqa: BLE001
             w_tl = h_tl = 0
-        if larghezza and w_tl and (w_tl, h_tl) != (int(larghezza), int(altezza)):
-            avvisi.append(f"Timeline {w_tl}x{h_tl}, master {larghezza}x{altezza}: 'Force sizing to highest quality' "
-                          "l'API non la legge né la scrive. Se Diego vuole la massima qualità di scalatura, va "
-                          "spuntata nel Deliver (una volta: Resolve la ricorda nel progetto).")
+        _ = (w_tl, h_tl)  # Force sizing/debayer: scritte e rilette via preset in _render (deliver.py)
     radice = cartella_reel(nome_timeline)
     if not cartella:
         if not radice:
@@ -693,16 +690,13 @@ def render_sicuro(cartella: str, nome_file: str, conferma_diego: str, preset: st
                 controllo={"larghezza": larghezza or 0, "altezza": altezza or 0,
                            "fps": float(fps_confermati or 0), "codec_video": codec or "",
                            "audio_kbps": audio_kbps or 0} if not solo_audio else None)
-    manuali = ["Force sizing to highest quality", "Force debayer to highest quality",
-               "Key Frames ogni N frame (se richiesto)", "Audio Normalization SPENTA",
-               "Entropy Mode (CABAC per H.264 High, se richiesto)"]
-    if multipass and not r.get("multipass_impostato"):
-        manuali.append("Multi-pass encode (l'API l'ha rifiutato)")
-    if audio_kbps:
-        manuali.append(f"Bitrate audio {audio_kbps} kb/s (l'API non lo scrive: si verifica sul file)")
-    r["da_spuntare_a_mano_nel_deliver"] = manuali  # avviso, NON blocca (0.2.19)
-    r["nota_api"] = ("Il render NON è bloccato da queste voci: l'API non le scrive né le legge. Il file viene "
-                     "controllato a fine render (controllo_automatico in stato_render).")
+    manuali = []
+    if not solo_audio:
+        manuali = ["Key Frames ogni N frame (se richiesto)", "Entropy Mode (CABAC per H.264 High, se richiesto)"]
+        if multipass and not r.get("multipass_impostato"):
+            manuali.append("Multi-pass encode (l'API l'ha rifiutato)")
+        r["deliver_verificato_via_preset"] = r.get("spunte_deliver")
+    r["da_spuntare_a_mano_nel_deliver"] = manuali  # avvisi, NON bloccano
     if avvisi:
         r["avvisi"] = avvisi
     return r
@@ -889,6 +883,20 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
     # 29 nov 2026 (REEL 026): Multi-pass messo a mano prendendo lo schermo di Diego. Chiave separata: se la
     # versione di Resolve non la conosce, il render parte lo stesso e la spunta finisce tra i controlli manuali.
     multipass_ok = bool(multipass) and bool(p.SetRenderSettings({"MultiPassEncode": True}))
+    spunte = None
+    if controllo:
+        # 0.2.19: Force sizing / Force debayer / bitrate audio scritti con un preset importato e RILETTI dal
+        # preset esportato (deliver.py). Se la lettura non conferma, il master non parte.
+        from . import deliver
+
+        def riapplica():
+            if formato or codec:
+                p.SetCurrentRenderFormatAndCodec(formato or "mp4", codec or "H264")
+            if not p.SetRenderSettings(impostazioni):
+                raise ErroreToolkit(f"Impostazioni di render rifiutate dopo il preset: {impostazioni}")
+            if multipass:
+                p.SetRenderSettings({"MultiPassEncode": True})
+        spunte = deliver.assicura_spunte_master(p, riapplica, audio_kbps)
 
     t_avvio = time.time()
     job, partito = _avvia(p)
@@ -907,7 +915,7 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
                    "avviato": t_avvio,
                    "pagina_prima": pagina_prima,
                    "estrai_audio_in": cartella if solo_audio else None,
-                   "provino": int(provino or 0), "controllo": controllo,
+                   "provino": int(provino or 0), "controllo": controllo, "spunte_deliver": spunte,
                    "atteso": {"larghezza": larghezza or None, "altezza": altezza or None,
                               "profilo": profilo or None, "audio_kbps": audio_kbps or None,
                               "transfer": "bt709" if (tag_gamma or "").replace(" ", "").lower() in
@@ -919,12 +927,15 @@ def _render(cartella, nome_file, preset, bitrate, mark_in, mark_out, solo_audio,
         if time.time() - t0 > ATTESA_IN_CHIAMATA_S:
             st = p.GetRenderJobStatus(job) or {}
             return {"esito": "in_corso", "job_id": job, "tentativi": tentativi, "multipass_impostato": multipass_ok,
+                    "spunte_deliver": spunte,
                     "percentuale": st.get("CompletionPercentage"),
                     "mancano_s": round((st.get("EstimatedTimeRemainingInMs") or 0) / 1000),
                     "prossimo_passo": "stato_render(job_id) tra qualche minuto; non avviare un altro render"}
         time.sleep(2)
     out = stato_render(job, tentativi)
     out["multipass_impostato"] = multipass_ok
+    if spunte:
+        out["spunte_deliver"] = spunte
     return out
 
 

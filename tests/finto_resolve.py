@@ -45,13 +45,16 @@ class FintoMPI:
 
 
 class FintoGrafo:
-    def __init__(self, etichette):
+    def __init__(self, etichette, strumenti=None, spenti=()):
         self.etichette = etichette
+        self.strumenti = strumenti  # None = ogni nodo ha una correzione
+        self.spenti = set(spenti)
 
     def GetNumNodes(self): return len(self.etichette)
     def GetNodeLabel(self, n): return self.etichette[n - 1]
     def GetLUT(self, n): return ""
-    def GetToolsInNode(self, n): return []
+    def GetToolsInNode(self, n): return ["Primary Balance"] if self.strumenti is None else self.strumenti[n - 1]
+    def GetNodeEnabled(self, n): return n not in self.spenti
 
 
 class FintoStrumento:
@@ -272,7 +275,39 @@ class FintoProgetto:
         if j in self.jobs:
             self.jobs.remove(j); return True
         return False
-    def LoadRenderPreset(self, p): return p == "H.264 Master"
+    # Preset di render come in Resolve 21.2 (8 dic 2026): le spunte Force sizing/debayer e il bitrate audio
+    # non hanno chiavi in SetRenderSettings; stanno nel preset e restano accese dopo formato/impostazioni.
+    deliver = None
+    presets_utente = None
+
+    def _deliver(self):
+        if self.deliver is None:
+            self.deliver = {"sizing": 0, "debayer": 0, "aud_rate": 256}
+        if self.presets_utente is None:
+            self.presets_utente = {}
+        return self.deliver
+
+    def GetRenderPresetList(self):
+        self._deliver()
+        return ["H.264 Master"] + list(self.presets_utente)
+
+    def LoadRenderPreset(self, p):
+        self._deliver()
+        if p in self.presets_utente:
+            self.deliver.update(self.presets_utente[p])
+            return True
+        return p == "H.264 Master"
+
+    def SaveAsNewRenderPreset(self, nome):
+        self._deliver()
+        if nome in self.presets_utente:
+            return False
+        self.presets_utente[nome] = dict(self.deliver)
+        return True
+
+    def DeleteRenderPreset(self, nome):
+        self._deliver()
+        return self.presets_utente.pop(nome, None) is not None
     def SetCurrentRenderFormatAndCodec(self, f, c): return True
     def SetRenderSettings(self, s):
         if s.get("VideoQuality") == "Best":
@@ -312,5 +347,28 @@ class FintoResolve:
         self.pagina = "color"
 
     def GetProjectManager(self): return FintoPM(self.p)
+
+    def ExportRenderPreset(self, nome, cartella):
+        d = self.p.presets_utente.get(nome) if self.p.presets_utente else None
+        if d is None:
+            return False
+        xml = (f"<SyRecordInfo>\n <FormatWidth>{self.p.render_impostazioni.get('FormatWidth', 1920)}</FormatWidth>\n"
+               f" <ForceHighestQualitySizing>{d['sizing']}</ForceHighestQualitySizing>\n"
+               f" <ForceHighestQualityDebayerRes>{d['debayer']}</ForceHighestQualityDebayerRes>\n"
+               f" <ExtraInfoMap>\n  <Element>\n   <DbKey>aud_rate</DbKey>\n   <DbVal>{d['aud_rate']}</DbVal>\n"
+               "  </Element>\n </ExtraInfoMap>\n</SyRecordInfo>\n")
+        open(os.path.join(cartella, nome + ".xml"), "w").write(xml)
+        return True
+
+    def ImportRenderPreset(self, path):
+        import re
+        txt = open(path).read()
+        nome = os.path.splitext(os.path.basename(path))[0]
+        self.p._deliver()
+        self.p.presets_utente[nome] = {
+            "sizing": int(re.search(r"<ForceHighestQualitySizing>(\d)", txt).group(1)),
+            "debayer": int(re.search(r"<ForceHighestQualityDebayerRes>(\d)", txt).group(1)),
+            "aud_rate": int(re.search(r"aud_rate</DbKey>\s*<DbVal>(\d+)", txt).group(1))}
+        return True
     def GetCurrentPage(self): return self.pagina
     def OpenPage(self, p): self.pagina = p; return True

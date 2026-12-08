@@ -124,6 +124,8 @@ def render_sicuro(nome_file: str, conferma_diego: str, cartella: str = "", prese
     la timeline è diversa, si ferma e lo dice). cartella vuota = RADICE DEL REEL.
     0.2.19: NON serve più guardare il Deliver (deliver_verificato è ignorato): il file viene controllato da solo
     a fine render (controllo_automatico: risoluzione, fps, codec, tag bt709, AAC 48 kHz, -14 LUFS ±0,5, -1 dBTP).
+    Force sizing, Force debayer e bitrate audio (320) vengono SCRITTI con un preset importato e RILETTI dal preset
+    esportato prima del render (deliver_verificato_via_preset): se la lettura non conferma, il render non parte.
     mark_in/mark_out in frame relativi (-1 = tutta la timeline). Se dura più di ~55 s risponde "in_corso"
     con job_id: poi stato_render (che fa anche il controllo)."""
     out = operazioni.render_sicuro(cartella, nome_file, conferma_diego, preset, bitrate,
@@ -706,11 +708,17 @@ def prepara_audio(file_musica: str, file_voce: str, inizio_musica_s: float = 0.0
 
 @comando
 def controllo_schema_nodi(schema: list, nome_timeline: str = "", clip: str = "",
-                          schema_timeline: list | None = None) -> dict:
-    """Color con prompt: confronta TUTTE le clip con lo schema nodi del prompt (numero, nomi e ordine, strumenti
-    come "Color Space Transform", LUT) e segnala nodi mancanti, in più o fuori ordine. I valori dentro i nodi
-    (spazi colore, ruote) l'API non li legge: si controllano nella pagina Color con gli scope."""
-    return color.controllo_schema_nodi(schema, nome_timeline or None, clip, schema_timeline)
+                          schema_timeline: list | None = None, descrizioni: list[dict] | None = None,
+                          valori_attesi: dict | None = None, misura_cst: bool = True) -> dict:
+    """Color con prompt: confronta TUTTE le clip con il prompt e LEGGE quello che c'è nei nodi:
+    - schema: numero, nomi e ordine dei nodi, strumenti (es. "Color Space Transform"), LUT; segnala nodi VUOTI e SPENTI;
+    - valori_attesi (dal prompt): {"<etichetta o numero nodo>": {"slope"|"offset"|"power": [r,g,b], "saturazione": x}}
+      confrontati con descrizioni = le risposte di describe_grade (server nativo di Resolve), UNA per clip, chiamato
+      col timecode che questo comando riporta per ogni clip (tolleranza 0,005);
+    - misura_cst: effetto del CST misurato su un fotogramma di ogni clip (log non convertito / CST doppio).
+    Gli spazi colore scritti dentro il CST non li espone nessuna API di Resolve 21.2: si controlla il risultato."""
+    return color.controllo_schema_nodi(schema, nome_timeline or None, clip, schema_timeline, descrizioni,
+                                       valori_attesi, misura_cst)
 
 
 @comando

@@ -56,6 +56,7 @@ def _catena(item) -> dict:
             "etichetta": g.GetNodeLabel(n) if hasattr(g, "GetNodeLabel") else None,
             "lut": g.GetLUT(n) if hasattr(g, "GetLUT") else None,
             "strumenti": g.GetToolsInNode(n) if hasattr(g, "GetToolsInNode") else None,
+            "acceso": g.GetNodeEnabled(n) if hasattr(g, "GetNodeEnabled") else None,
         })
     gruppo = item.GetColorGroup() if hasattr(item, "GetColorGroup") else None
     return {"disponibile": True, "numero_nodi": len(nodi), "nodi": nodi,
@@ -368,9 +369,15 @@ def _spec(nodo) -> dict:
 
 
 def confronta_schema(nodi_letti: list[dict], schema: list) -> list[str]:
-    """Differenze tra i nodi letti da Resolve e lo schema del prompt: numero, ordine/nomi, strumenti, LUT."""
+    """Differenze tra i nodi letti da Resolve e lo schema del prompt: numero, ordine/nomi, strumenti, LUT,
+    nodi VUOTI (nessuno strumento toccato) e nodi SPENTI (0.2.19, REEL 028: nodi lasciati vuoti)."""
     attesi = [_spec(x) for x in schema]
     diff = []
+    for k, letto in enumerate(nodi_letti, start=1):
+        if letto.get("strumenti") is not None and not letto.get("strumenti"):
+            diff.append(f"nodo {k} '{letto.get('etichetta') or '(senza nome)'}' VUOTO (nessuna correzione dentro)")
+        if letto.get("acceso") is False:
+            diff.append(f"nodo {k} '{letto.get('etichetta') or '(senza nome)'}' SPENTO")
     if len(nodi_letti) != len(attesi):
         diff.append(f"nodi {len(nodi_letti)} invece di {len(attesi)}")
     for k, att in enumerate(attesi, start=1):
@@ -392,8 +399,78 @@ def confronta_schema(nodi_letti: list[dict], schema: list) -> list[str]:
     return diff
 
 
+TOLLERANZA_CDL = 0.005
+
+
+def _numeri(v) -> list[float]:
+    if isinstance(v, (int, float)):
+        return [float(v)]
+    if isinstance(v, (list, tuple)):
+        return [float(x) for x in v]
+    return [float(x) for x in str(v).split()]
+
+
+def confronta_valori(descrizione: dict, valori_attesi: dict, tolleranza: float = TOLLERANZA_CDL) -> list[str]:
+    """descrizione = uscita di describe_grade (server nativo di Resolve) per UNA clip; valori_attesi = dal prompt,
+    per etichetta o numero di nodo: {"05_SHOT_MATCH_SAT": {"saturazione": 1.10}, "03_WB_TINT": {"offset":
+    [-0.0147, 0.0007, 0.0022]}, "2": {"slope": [1.1, 1.1, 1.1]}}. Chiavi: slope, offset, power, saturazione
+    (valori ASC CDL equivalenti alle primarie del nodo), acceso, strumenti."""
+    nodi = descrizione.get("nodes") or []
+    diff = []
+    for chiave, att in (valori_attesi or {}).items():
+        nodo = next((n for n in nodi if str(n.get("index")) == str(chiave)
+                     or _n(n.get("label")) == _n(chiave)), None)
+        if nodo is None:
+            diff.append(f"nodo '{chiave}' del prompt non trovato nella grade")
+            continue
+        nome = f"nodo {nodo.get('index')} '{nodo.get('label') or ''}'"
+        cdl = nodo.get("cdl") or {}
+        mappa = {"slope": "Slope", "offset": "Offset", "power": "Power", "saturazione": "Saturation"}
+        for k_it, k_cdl in mappa.items():
+            if k_it not in att:
+                continue
+            letto = cdl.get(k_cdl)
+            if letto is None:
+                default = [1.0] * 3 if k_it in ("slope", "power") else [0.0] * 3 if k_it == "offset" else [1.0]
+                letto_n = default
+            else:
+                letto_n = _numeri(letto)
+            atteso_n = _numeri(att[k_it])
+            if len(atteso_n) == 1 and len(letto_n) == 3:
+                atteso_n = atteso_n * 3
+            if len(letto_n) != len(atteso_n) or any(abs(a - b) > tolleranza for a, b in zip(letto_n, atteso_n)):
+                diff.append(f"{nome}: {k_it} {letto_n} invece di {atteso_n}")
+        if "acceso" in att and bool(nodo.get("enabled", True)) != bool(att["acceso"]):
+            diff.append(f"{nome}: acceso={nodo.get('enabled')} invece di {att['acceso']}")
+        for st in att.get("strumenti", []):
+            if not any(_n(st) in _n(x) for x in nodo.get("tools") or []):
+                diff.append(f"{nome}: manca lo strumento '{st}'")
+    return diff
+
+
+def controllo_cst_misurato(rgb_misure: dict) -> list[str]:
+    """Controllo FUNZIONALE della catena CST su un fotogramma della clip (numeri sulla scala 0-1023 degli scope).
+    I parametri del CST (spazi colore) l'API di Resolve 21.2 non li espone (verificato l'8 dic 2026: nessuna
+    funzione negli stub, DRX in binario compresso). Si misura l'effetto: un S-Log3 non convertito in Rec.709 ha
+    neri sollevati (~95+), alte luci basse e poca saturazione; un CST applicato due volte schiaccia e brucia."""
+    m = rgb_misure
+    out = []
+    # Calibrato l'8 dic 2026 su C8016 (REEL 028, Sony S-Log3): sorgente senza CST neri 232 / alte luci 890
+    # (gamma 658); stessa clip con la catena CST giusta neri 33 / alte luci 985 (gamma 952). La saturazione qui
+    # non distingueva (83 contro 85): contano i neri sollevati e la gamma stretta.
+    p1, p99 = m.get("luma_p1", 0), m.get("luma_p99", 1023)
+    if p1 >= 150 and (p99 - p1) <= 720:
+        out.append(f"sembra LOG NON CONVERTITO (neri {p1}, alte luci {p99}, gamma {p99 - p1} su 1023): "
+                   "controllare il CST d'ingresso di questa clip")
+    if m.get("pixel_al_limite_pct", 0) > 6 and m.get("luma_p1", 99) <= 4:
+        out.append(f"contrasto eccessivo (neri {m['luma_p1']}, {m['pixel_al_limite_pct']}% al limite): possibile "
+                   "CST doppio o spazio d'ingresso sbagliato")
+    return out
+
+
 def controllo_schema_nodi(schema: list, nome_timeline: str | None = None, clip: str = "",
-                          schema_timeline: list | None = None) -> dict:
+                          schema_timeline: list | None = None, descrizioni: list[dict] | None = None,
+                          valori_attesi: dict | None = None, misura_cst: bool = True) -> dict:
     """0.2.19 (7 dic 2026, REEL 028: color bocciata, nodi vuoti, valori cambiati, correzioni non previste).
     Confronta OGNI clip (escluse grafiche e overlay) con lo schema dei nodi del prompt: quanti nodi, nomi e ordine,
     strumenti dentro (es. "Color Space Transform"), LUT. schema = ["CST IN", "Bilanciamento", ...] oppure
@@ -416,13 +493,28 @@ def controllo_schema_nodi(schema: list, nome_timeline: str | None = None, clip: 
             per_clip.append({"clip": etichetta(tr, i, item), "differenze": ["nodi non leggibili via API"]})
             continue
         d = confronta_schema(cat["nodi"], schema)
+        desc = _descrizione_della_clip(descrizioni, item, t)
+        if valori_attesi:
+            if desc is None:
+                d.append("valori dei nodi NON letti: manca describe_grade di questa clip (timecode "
+                         f"{_tc_clip(t, item)}, traccia V{tr})")
+            else:
+                d += confronta_valori(desc, valori_attesi)
+        if misura_cst:
+            m = _misura_frame_clip(t, item)
+            if m is not None:
+                d += controllo_cst_misurato(m)
         if d:
-            per_clip.append({"clip": etichetta(tr, i, item), "differenze": d})
+            per_clip.append({"clip": etichetta(tr, i, item), "timecode": _tc_clip(t, item), "differenze": d})
         else:
             ok += 1
     out = {"esito": "ok" if not per_clip else "diverso_dal_prompt", "clip_conformi": ok,
            "clip_diverse": per_clip,
-           "non_verificabile_via_api": ["valori dentro i nodi: spazi colore del CST, ruote, curve, qualifier"]}
+           "letto": ["numero, nomi e ordine dei nodi", "strumenti in ogni nodo (vuoti segnalati)", "nodi spenti",
+                     "valori primari ASC CDL per nodo (slope/offset/power/saturazione) da describe_grade",
+                     "effetto del CST misurato sul fotogramma di ogni clip"],
+           "come_leggere_i_valori": "per ogni clip chiama describe_grade (server nativo) con il timecode indicato "
+                                    "e passa le risposte in descrizioni, con valori_attesi presi dal prompt"}
     if schema_timeline:
         g = t.GetNodeGraph() if hasattr(t, "GetNodeGraph") else None
         if not g:
@@ -437,3 +529,41 @@ def controllo_schema_nodi(schema: list, nome_timeline: str | None = None, clip: 
             if dt:
                 out["esito"] = "diverso_dal_prompt"
     return out
+
+
+def _tc_clip(t, item) -> str:
+    from .operazioni import frame_a_timecode
+    fps = float(t.GetSetting("timelineFrameRate") or 25)
+    return frame_a_timecode((item.GetStart() + item.GetEnd()) // 2, fps)
+
+
+def _descrizione_della_clip(descrizioni, item, t) -> dict | None:
+    """La risposta di describe_grade che corrisponde alla clip (per nome e timecode compreso nella clip)."""
+    if not descrizioni:
+        return None
+    fps = float(t.GetSetting("timelineFrameRate") or 25)
+    for dsc in descrizioni:
+        if _n(dsc.get("name")) and os.path.splitext(dsc.get("name") or "")[0].lower() != \
+                os.path.splitext(item.GetName() or "")[0].lower():
+            continue
+        tc = dsc.get("timecode")
+        if tc:
+            hh, mm, ss, ff = (int(x) for x in re.split(r"[:;]", tc))
+            fr = round(((hh * 60 + mm) * 60 + ss) * fps) + ff
+            if not item.GetStart() <= fr < item.GetEnd():
+                continue
+        return dsc
+    return None
+
+
+def _misura_frame_clip(t, item) -> dict | None:
+    try:
+        from . import audio
+        cartella = os.path.join(immagini.CARTELLA_TEMP, "cst", t.GetName().replace("/", "_"))
+        os.makedirs(cartella, exist_ok=True)
+        path = immagini.esporta_frame(t, (item.GetStart() + item.GetEnd()) // 2,
+                                      os.path.join(cartella, f"{item.GetUniqueId()}.png"))
+        from PIL import Image
+        return audio.misure_immagine(Image.open(path).convert("RGB"))
+    except Exception:  # noqa: BLE001 - la misura è un aiuto: se manca, restano gli altri controlli
+        return None

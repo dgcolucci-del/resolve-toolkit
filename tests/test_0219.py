@@ -185,14 +185,14 @@ def test_controllo_schema_nodi(ambiente):
     item = t.GetItemListInTrack("video", 1)[0]
     item.grafo = FintoGrafo(["CST IN", "Bilanciamento", "Esposizione"])
     schema = ["CST IN", "Bilanciamento", "Esposizione", "Saturazione HSV"]
-    out = color.controllo_schema_nodi(schema)
+    out = color.controllo_schema_nodi(schema, misura_cst=False)
     assert out["esito"] == "diverso_dal_prompt"
     diff = out["clip_diverse"][0]["differenze"]
     assert "nodi 3 invece di 4" in diff and any("Saturazione HSV" in d for d in diff)
     item.grafo = FintoGrafo(["cst in", "Bilanciamento", "Esposizione", "Saturazione HSV"])
-    assert color.controllo_schema_nodi(schema)["esito"] == "ok"
+    assert color.controllo_schema_nodi(schema, misura_cst=False)["esito"] == "ok"
     item.grafo = FintoGrafo(["CST IN", "Esposizione", "Bilanciamento", "Saturazione HSV"])
-    assert any("invece di 'Bilanciamento'" in d for d in color.controllo_schema_nodi(schema)["clip_diverse"][0]["differenze"])
+    assert any("invece di 'Bilanciamento'" in d for d in color.controllo_schema_nodi(schema, misura_cst=False)["clip_diverse"][0]["differenze"])
 
 
 # ---------------------------------------------------------------- avvio, percorsi, pulizia, OCR
@@ -408,3 +408,64 @@ def test_importa_converte_overlay_illeggibile(ambiente, monkeypatch):
     out = lavoro.importa_asset([str(f)])
     assert out["importate"] == ["MG_logo_natale_A_v1_prores.mov"]
     assert out["convertiti_in_prores"][0]["alfa"] is True
+
+
+def test_controllo_schema_nodi_vuoti_spenti_e_valori(ambiente, monkeypatch):
+    r, t, reel = ambiente
+    item = t.GetItemListInTrack("video", 1)[0]
+    item.grafo = FintoGrafo(["01_INPUT_CST", "05_SHOT_MATCH_SAT", "09_OUTPUT_CST"],
+                            strumenti=[["OFX: Color Space Transform"], [], ["OFX: Color Space Transform"]],
+                            spenti={3})
+    out = color.controllo_schema_nodi(["01_INPUT_CST", "05_SHOT_MATCH_SAT", "09_OUTPUT_CST"], misura_cst=False,
+                                      valori_attesi={"05_SHOT_MATCH_SAT": {"saturazione": 1.1}})
+    diff = out["clip_diverse"][0]["differenze"]
+    assert any("VUOTO" in d for d in diff) and any("SPENTO" in d for d in diff)
+    assert any("manca describe_grade" in d for d in diff)
+    tc = out["clip_diverse"][0]["timecode"]
+    # risposta vera di describe_grade (REEL 028, C8002, 8 dic 2026), ridotta
+    desc = {"name": "C7996.MP4", "timecode": tc, "nodes": [
+        {"index": 1, "tools": ["OFX: Color Space Transform"], "label": "01_INPUT_CST", "enabled": True},
+        {"index": 2, "tools": ["Saturation, Hue & Lum Mix"], "label": "05_SHOT_MATCH_SAT", "enabled": True,
+         "cdl": {"Slope": "1.000000 1.000000 1.000000", "Offset": "0 0 0", "Power": "1 1 1",
+                 "Saturation": 1.100000023841858}},
+        {"index": 3, "tools": ["OFX: Color Space Transform"], "label": "09_OUTPUT_CST", "enabled": True}]}
+    item.grafo = FintoGrafo(["01_INPUT_CST", "05_SHOT_MATCH_SAT", "09_OUTPUT_CST"])
+    ok = color.controllo_schema_nodi(["01_INPUT_CST", "05_SHOT_MATCH_SAT", "09_OUTPUT_CST"], misura_cst=False,
+                                     descrizioni=[desc], valori_attesi={"05_SHOT_MATCH_SAT": {"saturazione": 1.1}})
+    assert ok["esito"] == "ok", ok
+    sbagliato = color.controllo_schema_nodi(["01_INPUT_CST", "05_SHOT_MATCH_SAT", "09_OUTPUT_CST"],
+                                            misura_cst=False, descrizioni=[desc],
+                                            valori_attesi={"05_SHOT_MATCH_SAT": {"saturazione": 1.2}})
+    assert any("saturazione" in d for d in sbagliato["clip_diverse"][0]["differenze"])
+
+
+def test_cst_misurato_riconosce_log_non_convertito():
+    # numeri veri misurati l'8 dic 2026 su C8016 (REEL 028): sorgente S-Log3 e stessa clip con la catena CST
+    log = {"luma_p1": 232, "luma_p50": 559, "luma_p99": 890, "saturazione_media": 83, "pixel_al_limite_pct": 0.0}
+    assert color.controllo_cst_misurato(log)
+    giusto = {"luma_p1": 33, "luma_p50": 545, "luma_p99": 985, "saturazione_media": 85, "pixel_al_limite_pct": 0.27}
+    assert color.controllo_cst_misurato(giusto) == []
+
+
+def test_master_accende_e_rilegge_force_sizing_e_debayer(ambiente):
+    r, t, reel = ambiente
+    from resolve_toolkit import deliver
+    prima = deliver.leggi_deliver(r.p)
+    assert prima["force_sizing"] is False and prima["audio_kbps"] == 256
+    out = operazioni.render_sicuro("", "NP028_4K", "esporta")
+    v = out["deliver_verificato_via_preset"]
+    assert v["force_sizing"] is True and v["force_debayer"] is True and v["audio_kbps"] == 320
+    assert "Force sizing to highest quality" not in out["da_spuntare_a_mano_nel_deliver"]
+    dopo = deliver.leggi_deliver(r.p)
+    assert dopo["force_sizing"] and dopo["force_debayer"]
+    assert not [x for x in r.p.GetRenderPresetList() if x.startswith("_TK_")]  # preset temporanei tolti
+
+
+def test_master_non_parte_se_le_spunte_non_si_rileggono(ambiente):
+    r, t, reel = ambiente
+    r.resolve = None
+    r.ImportRenderPreset = lambda path: True  # importa "a vuoto": le spunte restano spente
+    jobs_prima = len(r.p.jobs)
+    with pytest.raises(ErroreToolkit, match="Force sizing|Deliver NON a posto"):
+        operazioni.render_sicuro("", "NP028_4K", "esporta")
+    assert len(r.p.jobs) == jobs_prima  # nessun render avviato
